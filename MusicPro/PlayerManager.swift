@@ -1,0 +1,315 @@
+import Foundation
+import AVFoundation
+import MediaPlayer
+import UIKit
+
+/// Bo phat nhac trung tam: AVPlayer + phat nen (AVAudioSession .playback)
+/// + dieu khien man hinh khoa (MPRemoteCommandCenter / MPNowPlayingInfo).
+final class PlayerManager: ObservableObject {
+    @Published var currentTrack: Track?
+    @Published var queue: [Track] = []
+    @Published var queueIndex: Int = -1
+    @Published var isPlaying = false
+    @Published var isLoading = false
+    @Published var currentTime: Double = 0
+    @Published var duration: Double = 0
+    @Published var repeatMode: RepeatMode = .off
+    @Published var shuffle = false
+    @Published var videoMode = false
+    @Published var sleepMinutes: Int = 0
+    @Published var errorMessage: String?
+
+    let avPlayer = AVPlayer()
+
+    var settings: SettingsStore?
+    var onTrackStarted: ((Track) -> Void)?
+
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var statusObservation: NSKeyValueObservation?
+    private var sleepEndDate: Date?
+    private var consecutiveFailures = 0
+    private var artworkTrackId: String = ""
+    private var artworkImage: UIImage?
+
+    init() {
+        setupAudioSession()
+        setupRemoteCommands()
+        setupObservers()
+    }
+
+    deinit {
+        if let timeObserver = timeObserver { avPlayer.removeTimeObserver(timeObserver) }
+        if let endObserver = endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    }
+
+    // MARK: - Setup
+
+    private func setupAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+    }
+
+    private func setupObservers() {
+        statusObservation = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isPlaying = player.timeControlStatus == .playing
+                self.isLoading = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                self.updateNowPlayingInfo()
+            }
+        }
+        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            guard let self = self else { return }
+            if time.isValid && !time.isIndefinite {
+                self.currentTime = CMTimeGetSeconds(time)
+            }
+            if let itemDuration = self.avPlayer.currentItem?.duration,
+               itemDuration.isValid && !itemDuration.isIndefinite {
+                self.duration = CMTimeGetSeconds(itemDuration)
+            }
+            if let end = self.sleepEndDate, Date() >= end {
+                self.sleepEndDate = nil
+                self.sleepMinutes = 0
+                self.pause()
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+            guard let self = self else { return }
+            if let item = note.object as? AVPlayerItem, item !== self.avPlayer.currentItem { return }
+            self.handleTrackEnded()
+        }
+    }
+
+    private func setupRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            self?.play()
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.pause()
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.togglePlayPause()
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            self?.next(manual: true)
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            self?.previous()
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            if let positionEvent = event as? MPChangePlaybackPositionCommandEvent {
+                self?.seek(to: positionEvent.positionTime)
+                return .success
+            }
+            return .commandFailed
+        }
+    }
+
+    // MARK: - Queue & loading
+
+    func play(track: Track, in newQueue: [Track]) {
+        queue = newQueue
+        queueIndex = newQueue.firstIndex(where: { $0.id == track.id }) ?? 0
+        consecutiveFailures = 0
+        loadCurrent()
+    }
+
+    func playAt(index: Int) {
+        guard index >= 0 && index < queue.count else { return }
+        queueIndex = index
+        consecutiveFailures = 0
+        loadCurrent()
+    }
+
+    private func loadCurrent(videoOverride: Bool? = nil, keepTime: Double = 0) {
+        guard queueIndex >= 0 && queueIndex < queue.count else { return }
+        let track = queue[queueIndex]
+        currentTrack = track
+        errorMessage = nil
+        isLoading = true
+        currentTime = keepTime
+        duration = Double(track.duration)
+
+        let wantVideo = videoOverride ?? !(settings?.videoDefaultOff ?? true)
+        Innertube.shared.streamURL(videoId: track.id, wantVideo: wantVideo) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                // Bai da doi trong luc cho link thi bo ket qua nay
+                if self.currentTrack?.id != track.id { return }
+                switch result {
+                case .failure(let error):
+                    self.consecutiveFailures += 1
+                    if self.consecutiveFailures < self.queue.count && self.queue.count > 1 {
+                        self.errorMessage = "Không phát được \"\(track.title)\", đã chuyển bài kế tiếp"
+                        self.queueIndex = (self.queueIndex + 1) % self.queue.count
+                        self.loadCurrent()
+                    } else {
+                        self.isLoading = false
+                        self.errorMessage = error.localizedDescription
+                    }
+                case .success(let picked):
+                    self.consecutiveFailures = 0
+                    self.videoMode = picked.isVideo
+                    let asset = AVURLAsset(url: picked.url, options: [
+                        "AVURLAssetHTTPHeaderFieldsKey": [
+                            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15"
+                        ]
+                    ])
+                    let item = AVPlayerItem(asset: asset)
+                    self.avPlayer.replaceCurrentItem(with: item)
+                    if keepTime > 0 {
+                        self.avPlayer.seek(to: CMTime(seconds: keepTime, preferredTimescale: 600))
+                    }
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    self.avPlayer.play()
+                    self.onTrackStarted?(track)
+                    self.fetchArtwork(for: track)
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
+    }
+
+    // MARK: - Transport
+
+    func play() {
+        try? AVAudioSession.sharedInstance().setActive(true)
+        avPlayer.play()
+    }
+
+    func pause() {
+        avPlayer.pause()
+    }
+
+    func togglePlayPause() {
+        if avPlayer.currentItem == nil, currentTrack != nil {
+            loadCurrent()
+        } else if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    func next(manual: Bool) {
+        guard !queue.isEmpty else { return }
+        if shuffle && queue.count > 1 {
+            var candidate = queueIndex
+            while candidate == queueIndex {
+                candidate = Int.random(in: 0..<queue.count)
+            }
+            queueIndex = candidate
+        } else {
+            queueIndex = (queueIndex + 1) % queue.count
+        }
+        loadCurrent()
+    }
+
+    func previous() {
+        guard !queue.isEmpty else { return }
+        if currentTime > 3 {
+            seek(to: 0)
+            return
+        }
+        queueIndex = (queueIndex - 1 + queue.count) % queue.count
+        loadCurrent()
+    }
+
+    private func handleTrackEnded() {
+        switch repeatMode {
+        case .one:
+            seek(to: 0)
+            play()
+        case .all:
+            next(manual: false)
+        case .off:
+            let isLast: Bool
+            if shuffle {
+                isLast = false
+            } else {
+                isLast = queueIndex >= queue.count - 1
+            }
+            if isLast {
+                seek(to: 0)
+                pause()
+            } else {
+                next(manual: false)
+            }
+        }
+    }
+
+    func seek(to seconds: Double) {
+        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = seconds
+    }
+
+    // MARK: - Modes
+
+    func cycleRepeat() {
+        repeatMode.cycle()
+    }
+
+    func toggleShuffle() {
+        shuffle.toggle()
+    }
+
+    /// Doi che do video ngay trong luc phat (giu nguyen vi tri bai).
+    func setVideoMode(_ enabled: Bool) {
+        guard enabled != videoMode, currentTrack != nil else { return }
+        loadCurrent(videoOverride: enabled, keepTime: currentTime)
+    }
+
+    func setSleepTimer(minutes: Int) {
+        sleepMinutes = minutes
+        if minutes > 0 {
+            sleepEndDate = Date().addingTimeInterval(Double(minutes) * 60)
+        } else {
+            sleepEndDate = nil
+        }
+    }
+
+    // MARK: - Now Playing (man hinh khoa / Control Center)
+
+    private func fetchArtwork(for track: Track) {
+        artworkTrackId = track.id
+        artworkImage = nil
+        guard let url = URL(string: track.thumbnailURL) else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self = self, self.artworkTrackId == track.id,
+                  let data = data, let image = UIImage(data: data) else { return }
+            DispatchQueue.main.async {
+                self.artworkImage = image
+                self.updateNowPlayingInfo()
+            }
+        }.resume()
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let track = currentTrack else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [:]
+        info[MPMediaItemPropertyTitle] = track.title
+        info[MPMediaItemPropertyArtist] = track.artist
+        info[MPMediaItemPropertyAlbumTitle] = "Music Pro"
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        info[MPMediaItemPropertyPlaybackDuration] = duration > 0 ? duration : Double(track.duration)
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        if let image = artworkImage {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+}

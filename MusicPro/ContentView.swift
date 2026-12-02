@@ -1,0 +1,56 @@
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject var player: PlayerManager
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var settings: SettingsStore
+    @State private var tab = 0
+    @State private var showPlayer = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            TabView(selection: $tab) {
+                PlaylistsView()
+                    .tabItem {
+                        Image(systemName: "music.note.list")
+                        Text("Playlist")
+                    }
+                    .tag(0)
+                SearchView()
+                    .tabItem {
+                        Image(systemName: "magnifyingglass")
+                        Text("Tìm kiếm")
+                    }
+                    .tag(1)
+                MoreView()
+                    .tabItem {
+                        Image(systemName: "ellipsis.circle")
+                        Text("Thêm")
+                    }
+                    .tag(2)
+            }
+            .accentColor(Color(red: 0.486, green: 0.227, blue: 0.929))
+
+            if player.currentTrack != nil {
+                MiniPlayerView(onOpen: { showPlayer = true })
+                    .padding(.bottom, 54)
+            }
+        }
+        .onAppear {
+            if player.settings == nil {
+                player.settings = settings
+            }
+            if player.onTrackStarted == nil {
+                player.onTrackStarted = { track in
+                    library.addRecent(track)
+                }
+            }
+        }
+        .sheet(isPresented: $showPlayer) {
+            PlayerView()
+                .environmentObject(player)
+                .environmentObject(library)
+                .environmentObject(settings)
+        }
+    }
+}
