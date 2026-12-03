@@ -1,8 +1,30 @@
-# Music Pro by AD — iOS (bản 1.0.1)
+# Music Pro by AD — iOS (bản 1.0.2)
 
 App nghe nhạc YouTube cho iPhone, dựng lại theo Music Pro bản Android đã ngừng hoạt động.
 Cài bằng **TrollStore** (build không ký qua GitHub Actions), máy đích: iPhone 12 Pro / iOS 16.3.1.
 Cài xong mở lên nghe luôn — không đăng nhập, không API key, không kích hoạt. Chỉ cần có mạng.
+
+## Có gì mới ở 1.0.2 (vá 4 lỗi từ test máy thật của bản 1.0.1)
+
+Bản 1.0.1 phát được (đường ANDROID 17/17 OK) nhưng còn 4 lỗi trên máy thật:
+
+- **Lỗi 1 — chế độ chỉ tiếng im lặng:** bản cũ chọn bản tiếng bitrate cao nhất nên
+  trúng **Opus/WebM** — AVPlayer của iOS không giải mã được. Nay **ép tiếng AAC
+  (mp4a)** ở cả 3 họ đường (Innertube, Piped, Invidious); log ghi rõ mime + itag
+  của định dạng đã chọn trong dòng `STREAM OK`.
+- **Lỗi 2 — video chỉ hiện ảnh bìa:** bỏ khung `VideoPlayer` của SwiftUI (nó tự
+  dừng khi app ra nền), thay bằng **lớp video AVPlayerLayer** dùng chung
+  (`VideoLayerView.swift`) gắn thẳng vào bộ phát.
+- **Lỗi 3 — thiếu PiP:** thêm **Picture in Picture** — nút PiP ở góc khung video,
+  và tự thu nhỏ khi thoát app lúc video đang chạy (iOS 14.2+).
+- **Lỗi 4 — đã bật phát nền vẫn dừng khi tắt màn hình/thoát app:** gia cố tầng
+  phát nền (mỗi lần phát đều khẳng định lại `AVAudioSession` playback + active)
+  và **ghi log bằng chứng**: mọi sự kiện vào nền/vào lại/gián đoạn âm thanh đều
+  vào `MusicPro.log` kèm trạng thái công tắc; item nào tải lỗi cũng ghi log
+  `PLAYER item lỗi tải` thay vì chết lặng như trước.
+- **Đưa đường ANDROID lên đầu hàng:** thứ tự mới ANDROID → IOS → WEB_REMIX →
+  ANDROID_VR → TV nhúng → WEB nhúng → Piped → Invidious. Ba đường đã chết ở
+  1.0.1 (VR/TV/WEB nhúng) chỉ còn làm dự phòng cuối, bấm bài là phát gần như ngay.
 
 ## Có gì mới ở 1.0.1 (theo kết quả test máy thật của bản 1.0.0)
 
@@ -25,7 +47,7 @@ Cài xong mở lên nghe luôn — không đăng nhập, không API key, không 
 
 1. Up toàn bộ cây source này lên 1 repo GitHub (giữ nguyên cấu trúc thư mục).
 2. Đẩy kèm file workflow vào `.github/workflows/build.yml` (trong gói đã có sẵn;
-   khi nhận file rời `build-1.0.1.yml` thì chép nội dung vào đúng đường đó).
+   khi nhận file rời `build-1.0.2.yml` thì chép nội dung vào đúng đường đó).
    Mỗi lần sửa workflow phải **commit mới** — nút Re-run chỉ chạy lại workflow của commit cũ.
 3. Vào tab Actions, chờ job "Build MusicPro (TrollStore IPA)" xanh, tải artifact
    `MusicPro-TrollStore-ipa` về, giải nén được `MusicPro-TrollStore.ipa`.
@@ -42,7 +64,7 @@ Cài xong mở lên nghe luôn — không đăng nhập, không API key, không 
     quốc gia thịnh hành, màu trình phát (5 màu), xoá lịch sử nghe, mục Nhật ký lỗi, phiên bản.
 - **Trình phát mở to:** đĩa ảnh bìa **xoay khi đang phát** (12 giây/vòng, dừng khi tạm dừng),
   thanh tua, trộn bài, lặp lại (tắt / tất cả / 1 bài), yêu thích, thêm vào playlist,
-  bật/tắt video ngay trong lúc phát, hẹn giờ, chia sẻ link YouTube.
+  bật/tắt video ngay trong lúc phát, **PiP thu nhỏ video**, hẹn giờ, chia sẻ link YouTube.
 - **Phát nền:** khoá màn hình / tắt màn hình vẫn nghe tiếp; điều khiển ở màn hình khoá
   và Control Center (play/pause/bài trước/bài sau/tua) kèm ảnh bìa + tên bài.
 - Mặc định **chỉ tải tiếng** cho nhẹ máy; bật video trong trình phát khi muốn xem hình.

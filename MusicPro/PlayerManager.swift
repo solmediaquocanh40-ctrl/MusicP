@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AVKit
 import MediaPlayer
 import UIKit
 
@@ -22,6 +23,10 @@ final class PlayerManager: ObservableObject {
 
     let avPlayer = AVPlayer()
 
+    /// Lop video dung chung: PlayerView hien lop nay, PiP cung gan vao lop nay.
+    let videoLayer = AVPlayerLayer()
+    @Published var pipSupported = false
+
     var settings: SettingsStore?
     var onTrackStarted: ((Track) -> Void)?
 
@@ -30,6 +35,9 @@ final class PlayerManager: ObservableObject {
     private var failObserver: NSObjectProtocol?
     private var backgroundObservers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
+    private var itemStatusObservation: NSKeyValueObservation?
+    private var pipController: AVPictureInPictureController?
+    private let pipDelegateProxy = PiPDelegateProxy()
     private var sleepEndDate: Date?
     private var consecutiveFailures = 0
     private var artworkTrackId: String = ""
@@ -37,10 +45,13 @@ final class PlayerManager: ObservableObject {
 
     init() {
         AppLogger.shared.startSession()
+        videoLayer.player = avPlayer
+        videoLayer.videoGravity = .resizeAspect
         setupAudioSession()
         setupRemoteCommands()
         setupObservers()
         setupBackgroundObservers()
+        setupPiP()
     }
 
     deinit {
@@ -100,6 +111,8 @@ final class PlayerManager: ObservableObject {
 
     /// Phat nen la cong tac that (mac dinh TAT theo yeu cau cua anh):
     /// tat thi khoa man hinh / thoat ra man hinh chinh la dung nhac.
+    /// Ban 1.0.2: ghi log MOI su kien vao nen / vao lai / gian doan am thanh
+    /// kem trang thai cong tac, de lan test sau co bang chung ro rang.
     private func setupBackgroundObservers() {
         let names: [NSNotification.Name] = [
             UIApplication.didEnterBackgroundNotification,
@@ -109,12 +122,74 @@ final class PlayerManager: ObservableObject {
             let token = NotificationCenter.default.addObserver(
                 forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self = self else { return }
+                let bgOn = self.settings?.backgroundPlay ?? false
+                AppLogger.shared.log("APP vào nền (\(name.rawValue)): phát nền=\(bgOn ? "BẬT" : "TẮT") đang phát=\(self.isPlaying) → \(bgOn ? "giữ phát" : "dừng nhạc")")
                 if self.settings?.backgroundPlay == false && self.isPlaying {
-                    AppLogger.shared.log("PLAYER dừng vì phát nền đang TẮT (sự kiện: \(name.rawValue))")
                     self.pause()
                 }
             }
             backgroundObservers.append(token)
+        }
+        let fgToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self else { return }
+                AppLogger.shared.log("APP vào lại foreground: đang phát=\(self.isPlaying)")
+            }
+        backgroundObservers.append(fgToken)
+        let audioToken = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+            if let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               let type = AVAudioSession.InterruptionType(rawValue: raw) {
+                AppLogger.shared.log("AUDIO SESSION gián đoạn: \(type == .began ? "bắt đầu (began)" : "kết thúc (ended)")")
+            }
+        }
+        backgroundObservers.append(audioToken)
+    }
+
+    // MARK: - PiP (thu nho video)
+
+    private func setupPiP() {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            pipSupported = false
+            AppLogger.shared.log("PiP: máy không hỗ trợ Picture in Picture")
+            return
+        }
+        let controller = AVPictureInPictureController(playerLayer: videoLayer)
+        pipController = controller
+        controller?.delegate = pipDelegateProxy
+        if #available(iOS 14.2, *) {
+            controller?.canStartPictureInPictureAutomaticallyFromInline = true
+        }
+        pipSupported = controller != nil
+        AppLogger.shared.log("PiP: sẵn sàng=\(pipSupported)")
+    }
+
+    func togglePiP() {
+        guard let controller = pipController else {
+            AppLogger.shared.log("PiP: không khả dụng (chưa có controller)")
+            return
+        }
+        if controller.isPictureInPictureActive {
+            controller.stopPictureInPicture()
+        } else {
+            controller.startPictureInPicture()
+        }
+    }
+
+    /// Theo doi trang thai tai cua item moi: item loi (vd dinh dang AVPlayer
+    /// khong doc duoc) chet o trang thai .failed ma ban truoc khong ai quan
+    /// sat nen khong co dong log nao -> gio ghi log + bao loi len giao dien.
+    private func observeItemStatus(_ item: AVPlayerItem) {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let message = item.error?.localizedDescription ?? "không rõ"
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                AppLogger.shared.log("PLAYER item lỗi tải: \(message)")
+                self.isLoading = false
+                self.errorMessage = "Không tải được bài này: \(message)"
+            }
         }
     }
 
@@ -205,10 +280,13 @@ final class PlayerManager: ObservableObject {
                     ])
                     let item = AVPlayerItem(asset: asset)
                     self.avPlayer.replaceCurrentItem(with: item)
+                    self.observeItemStatus(item)
                     if keepTime > 0 {
                         self.avPlayer.seek(to: CMTime(seconds: keepTime, preferredTimescale: 600))
                     }
-                    try? AVAudioSession.sharedInstance().setActive(true)
+                    let session = AVAudioSession.sharedInstance()
+                    try? session.setCategory(.playback, mode: .default, options: [])
+                    try? session.setActive(true)
                     self.avPlayer.play()
                     self.onTrackStarted?(track)
                     self.fetchArtwork(for: track)
@@ -221,7 +299,11 @@ final class PlayerManager: ObservableObject {
     // MARK: - Transport
 
     func play() {
-        try? AVAudioSession.sharedInstance().setActive(true)
+        // Khang dinh lai category + active moi lan phat: session co the bi
+        // app khac / gian doan lam roi trang thai trong luc dung.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
         avPlayer.play()
     }
 
@@ -320,6 +402,8 @@ final class PlayerManager: ObservableObject {
 
     /// Tat han trinh phat (nut X o mini player): dung nhac + xoa bai dang chon.
     func stopAndClear() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
         currentTrack = nil
@@ -367,5 +451,22 @@ final class PlayerManager: ObservableObject {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+}
+
+/// Delegate cho PiP tach rieng (PlayerManager khong phai NSObject):
+/// chi viec ghi log cac moc bat dau / dung / loi cua PiP.
+private final class PiPDelegateProxy: NSObject, AVPictureInPictureControllerDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        AppLogger.shared.log("PiP: bắt đầu thu nhỏ video")
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        AppLogger.shared.log("PiP: đã dừng thu nhỏ video")
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        AppLogger.shared.log("PiP: lỗi khởi động: \(error.localizedDescription)")
     }
 }

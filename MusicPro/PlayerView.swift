@@ -49,10 +49,25 @@ struct PlayerView: View {
                     }
                     Spacer(minLength: 10)
                     if player.videoMode {
-                        VideoPlayer(player: player.avPlayer)
-                            .frame(height: 216)
-                            .cornerRadius(14)
-                            .padding(.horizontal, 22)
+                        ZStack(alignment: .topTrailing) {
+                            VideoLayerView(layer: player.videoLayer)
+                                .frame(height: 216)
+                                .background(Color.black)
+                                .cornerRadius(14)
+                            if player.videoMode && player.pipSupported {
+                                Button(action: { player.togglePiP() }) {
+                                    Image(systemName: "pip.enter")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(Color.white)
+                                        .frame(width: 34, height: 34)
+                                        .background(Color.black.opacity(0.45))
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                                .padding(10)
+                            }
+                        }
+                        .padding(.horizontal, 22)
                     } else {
                         discView(track: track)
                     }

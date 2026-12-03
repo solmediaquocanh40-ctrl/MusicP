@@ -364,42 +364,8 @@ final class Innertube {
 
     private func playerClients() -> [ClientSpec] {
         [
-            // ANDROID_VR: nhom client lau nay khong doi PO token
-            ClientSpec(name: "ANDROID_VR", key: androidKey, host: "https://www.youtube.com",
-                       userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                       makeContext: { _ in ["client": [
-                           "clientName": "ANDROID_VR",
-                           "clientVersion": "1.65.10",
-                           "deviceMake": "Oculus",
-                           "deviceModel": "Quest 3",
-                           "androidSdkVersion": 32,
-                           "osName": "Android",
-                           "osVersion": "12L",
-                           "hl": "en", "gl": "US"
-                       ]] }),
-            // TVHTML5 nhung: duong embed cho TV, thuong khong doi PO token
-            ClientSpec(name: "TV_EMBED", key: mainKey, host: "https://www.youtube.com",
-                       userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-                       makeContext: { videoId in [
-                           "client": [
-                               "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                               "clientVersion": "2.0",
-                               "hl": "en", "gl": "US"
-                           ],
-                           "thirdParty": ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
-                       ] }),
-            // WEB nhung
-            ClientSpec(name: "WEB_EMBED", key: mainKey, host: "https://www.youtube.com",
-                       userAgent: desktopUA,
-                       makeContext: { videoId in [
-                           "client": [
-                               "clientName": "WEB_EMBEDDED_PLAYER",
-                               "clientVersion": "1.20250909.01.00",
-                               "hl": "en", "gl": "US"
-                           ],
-                           "thirdParty": ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
-                       ] }),
-            // ANDROID ban moi
+            // ANDROID ban moi: duong DUY NHAT song tren may that o ban 1.0.1
+            // (17/17 lan phat OK) -> dua len dau hang, bam bai la phat ngay.
             ClientSpec(name: "ANDROID", key: androidKey, host: "https://www.youtube.com",
                        userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
                        makeContext: { _ in ["client": [
@@ -427,11 +393,51 @@ final class Innertube {
                            "clientName": "WEB_REMIX",
                            "clientVersion": "1.20241127.01.00",
                            "hl": "en", "gl": "US"
-                       ]] })
+                       ]] }),
+            // ANDROID_VR: ban 1.0.1 bi LOGIN_REQUIRED ("confirm you're not a bot")
+            // 17/17 lan -> chi con lam du phong gan cuoi.
+            ClientSpec(name: "ANDROID_VR", key: androidKey, host: "https://www.youtube.com",
+                       userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                       makeContext: { _ in ["client": [
+                           "clientName": "ANDROID_VR",
+                           "clientVersion": "1.65.10",
+                           "deviceMake": "Oculus",
+                           "deviceModel": "Quest 3",
+                           "androidSdkVersion": 32,
+                           "osName": "Android",
+                           "osVersion": "12L",
+                           "hl": "en", "gl": "US"
+                       ]] }),
+            // TVHTML5 nhung: ban 1.0.1 bao "YouTube is no longer supported in
+            // this application or device" 17/17 lan -> du phong cuoi.
+            ClientSpec(name: "TV_EMBED", key: mainKey, host: "https://www.youtube.com",
+                       userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                       makeContext: { videoId in [
+                           "client": [
+                               "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                               "clientVersion": "2.0",
+                               "hl": "en", "gl": "US"
+                           ],
+                           "thirdParty": ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
+                       ] }),
+            // WEB nhung: ban 1.0.1 bao "This video is unavailable" 17/17 lan
+            // -> du phong cuoi cung phia Innertube.
+            ClientSpec(name: "WEB_EMBED", key: mainKey, host: "https://www.youtube.com",
+                       userAgent: desktopUA,
+                       makeContext: { videoId in [
+                           "client": [
+                               "clientName": "WEB_EMBEDDED_PLAYER",
+                               "clientVersion": "1.20250909.01.00",
+                               "hl": "en", "gl": "US"
+                           ],
+                           "thirdParty": ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
+                       ] })
         ]
     }
 
-    /// Lay link stream truc tiep. Thu: 6 client Innertube -> Piped -> Invidious.
+    /// Lay link stream truc tiep. Thu lan luot: ANDROID (duong da chung minh
+    /// tren may that o 1.0.1) -> IOS -> WEB_REMIX -> ANDROID_VR -> TV nhung
+    /// -> WEB nhung -> Piped -> Invidious.
     func streamURL(videoId: String, wantVideo: Bool,
                    completion: @escaping (Result<(url: URL, isVideo: Bool, source: String), NSError>) -> Void) {
         log("STREAM bắt đầu: video=\(videoId) wantVideo=\(wantVideo)")
@@ -479,11 +485,14 @@ final class Innertube {
                     let audios = adaptive.filter {
                         (($0["type"] as? String) ?? "").hasPrefix("audio") && ($0["url"] as? String) != nil
                     }
-                    let best = audios.max(by: {
+                    // Cung ep AAC (type chua "mp4a") nhu duong Innertube.
+                    let aacAudios = audios.filter { (($0["type"] as? String) ?? "").contains("mp4a") }
+                    let audioPool = aacAudios.isEmpty ? audios : aacAudios
+                    let best = audioPool.max(by: {
                         (Int(($0["bitrate"] as? String) ?? "0") ?? 0) < (Int(($1["bitrate"] as? String) ?? "0") ?? 0)
                     })
                     if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
-                        self.log("STREAM OK qua Invidious \(base) (chỉ tiếng)")
+                        self.log("STREAM OK qua Invidious \(base) (chỉ tiếng, type=\(format["type"] as? String ?? "?"))")
                         completion(.success((url, false, "Invidious")))
                     } else {
                         self.log("STREAM invidious \(base): không có định dạng audio có link (adaptive=\(adaptive.count))")
@@ -527,9 +536,15 @@ final class Innertube {
                     }
                     let audioStreams = json["audioStreams"] as? [[String: Any]] ?? []
                     let direct = audioStreams.filter { ($0["url"] as? String) != nil }
-                    let best = direct.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
+                    // Cung ep AAC (codec "mp4a..." / mimeType audio/mp4) nhu Innertube.
+                    let aacStreams = direct.filter {
+                        (($0["codec"] as? String) ?? "").contains("mp4a")
+                            || (($0["mimeType"] as? String) ?? "").contains("audio/mp4")
+                    }
+                    let audioPool = aacStreams.isEmpty ? direct : aacStreams
+                    let best = audioPool.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
                     if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
-                        self.log("STREAM OK qua Piped \(base) (chỉ tiếng)")
+                        self.log("STREAM OK qua Piped \(base) (chỉ tiếng, codec=\(format["codec"] as? String ?? "?"))")
                         completion(.success((url, false, "Piped")))
                     } else {
                         self.log("STREAM piped \(base): không có audio stream có link (audioStreams=\(audioStreams.count))")
@@ -561,7 +576,7 @@ final class Innertube {
                 case .success(let json):
                     let picked = self.pickStream(fromJSON: json, wantVideo: wantVideo, clientName: client.name)
                     if let picked = picked {
-                        self.log("STREAM OK qua \(client.name) (isVideo=\(picked.1))")
+                        self.log("STREAM OK qua \(client.name) (isVideo=\(picked.1), \(picked.2))")
                         completion(.success((picked.0, picked.1, client.name)))
                     } else {
                         attemptClient(index: index + 1)
@@ -573,7 +588,7 @@ final class Innertube {
     }
 
     /// Doc playabilityStatus + streamingData, ghi log day du, tra link neu co.
-    private func pickStream(fromJSON json: [String: Any], wantVideo: Bool, clientName: String) -> (url: URL, isVideo: Bool)? {
+    private func pickStream(fromJSON json: [String: Any], wantVideo: Bool, clientName: String) -> (url: URL, isVideo: Bool, detail: String)? {
         let playability = json["playabilityStatus"] as? [String: Any]
         let status = playability?["status"] as? String ?? "?"
         let reason = playability?["reason"] as? String ?? ""
@@ -593,12 +608,21 @@ final class Innertube {
                 ?? formatsWithURL.first(where: { ($0["itag"] as? Int) == 18 })
                 ?? formatsWithURL.first
             if let format = preferred, let urlString = format["url"] as? String, let url = URL(string: urlString) {
-                return (url, true)
+                let mime = format["mimeType"] as? String ?? "?"
+                let itag = format["itag"] as? Int ?? -1
+                return (url, true, "video mime=\(mime) itag=\(itag)")
             }
         }
-        let best = audiosWithURL.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
+        // EP TIENG AAC (mp4a): AVPlayer cua iOS KHONG giai ma duoc Opus/WebM.
+        // Ban 1.0.1 chon thang bitrate cao nhat nen trung Opus (~160k) thay vi
+        // AAC (~128k) -> nhan link xong phat im lang (loi 1 tren may that).
+        let aacAudios = audiosWithURL.filter { (($0["mimeType"] as? String) ?? "").contains("mp4a") }
+        let audioPool = aacAudios.isEmpty ? audiosWithURL : aacAudios
+        let best = audioPool.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
         if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
-            return (url, false)
+            let mime = format["mimeType"] as? String ?? "?"
+            let itag = format["itag"] as? Int ?? -1
+            return (url, false, "audio mime=\(mime) itag=\(itag)")
         }
         return nil
     }

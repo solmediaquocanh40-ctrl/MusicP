@@ -21,6 +21,7 @@
 		FF000000000000000000000C /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE000000000000000000000C /* PlayerView.swift */; };
 		FF000000000000000000000D /* ExploreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE000000000000000000000D /* ExploreView.swift */; };
 		FF000000000000000000000E /* AppLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE000000000000000000000E /* AppLogger.swift */; };
+		FF000000000000000000000F /* VideoLayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE000000000000000000000F /* VideoLayerView.swift */; };
 		FF0000000000000000000021 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EE0000000000000000000021 /* Assets.xcassets */; };
 		FF0000000000000000000022 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000001 /* LaunchScreen.storyboard */; };
 /* End PBXBuildFile section */
@@ -41,6 +42,7 @@
 		EE000000000000000000000C /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		EE000000000000000000000D /* ExploreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreView.swift; sourceTree = "<group>"; };
 		EE000000000000000000000E /* AppLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLogger.swift; sourceTree = "<group>"; };
+		EE000000000000000000000F /* VideoLayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLayerView.swift; sourceTree = "<group>"; };
 		EE0000000000000000000021 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		EE0000000000000000000022 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -89,6 +91,7 @@
 				EE000000000000000000000C /* PlayerView.swift */,
 				EE000000000000000000000D /* ExploreView.swift */,
 				EE000000000000000000000E /* AppLogger.swift */,
+				EE000000000000000000000F /* VideoLayerView.swift */,
 				EE0000000000000000000021 /* Assets.xcassets */,
 				AB0000000000000000000001 /* LaunchScreen.storyboard */,
 			);
@@ -179,6 +182,7 @@
 				FF000000000000000000000C /* PlayerView.swift in Sources */,
 				FF000000000000000000000D /* ExploreView.swift in Sources */,
 				FF000000000000000000000E /* AppLogger.swift in Sources */,
+				FF000000000000000000000F /* VideoLayerView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -234,7 +238,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anhdang.musicpro;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
@@ -263,7 +267,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anhdang.musicpro;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;

@@ -103,11 +103,11 @@ struct MoreView: View {
                     }
                 }
 
-                Section(footer: Text("Music Pro by AD • Phiên bản 1.0.1\nCài bằng TrollStore • iOS 16.3.1\nNhạc phát trực tuyến từ YouTube, cần có mạng khi nghe.")) {
+                Section(footer: Text("Music Pro by AD • Phiên bản 1.0.2\nCài bằng TrollStore • iOS 16.3.1\nNhạc phát trực tuyến từ YouTube, cần có mạng khi nghe.")) {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("1.0.1")
+                        Text("1.0.2")
                             .foregroundColor(Color.gray)
                     }
                 }
