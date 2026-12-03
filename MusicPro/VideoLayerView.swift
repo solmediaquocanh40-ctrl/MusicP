@@ -1,49 +1,63 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 import UIKit
 
-/// Lop hien thi video dung AVPlayerLayer lam BACKING LAYER cua view
-/// (override layerClass) - kieu gan chac nhat, thay ban 1.0.2 gan layer
-/// lam sublayer thu cong (tren may that item phat that nhung khong len
-/// hinh). AVPlayerLayer con cho phep gan thang
-/// AVPictureInPictureController va thao player khi app ra nen de phat
-/// tieng tiep (VideoPlayer cua SwiftUI tu dung player khi ra nen).
-struct VideoLayerView: UIViewRepresentable {
+/// Khung video chinh chu cua Apple: AVPlayerViewController boc trong
+/// UIViewControllerRepresentable. Ban 1.0.4 thay han lop AVPlayerLayer tu
+/// dung (1.0.2 sublayer / 1.0.3 backing layer) vi tren may that item phat
+/// that, layer bao dung het ma hinh khong len, kem theo co che thao/gan
+/// layer khi ra nen ban lac (log 1.0.3 thay thao ma khong gan lai).
+/// AVPlayerViewController tu quan ly layer hien thi + PiP cua no:
+/// nut PiP co san trong bo dieu khien goc, tu thu nho khi vuot ve Home.
+struct VideoPlayerControllerView: UIViewControllerRepresentable {
     let player: AVPlayer
-    /// Bao lai layer that cho PlayerManager (giu lai de gan PiP + thao/gan
-    /// khi ra/vao nen). Goi moi lan make/update nhung phia nhan tu loc
-    /// trung theo identity cua layer.
-    let onLayerReady: (AVPlayerLayer) -> Void
 
-    func makeUIView(context: Context) -> PlayerLayerBackingView {
-        let view = PlayerLayerBackingView()
-        view.backgroundColor = UIColor.black
-        if let layer = view.playerLayer {
-            layer.player = player
-            layer.videoGravity = .resizeAspect
-            onLayerReady(layer)
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        controller.showsPlaybackControls = true
+        controller.allowsPictureInPicturePlayback = true
+        controller.videoGravity = .resizeAspect
+        controller.delegate = context.coordinator
+        if #available(iOS 14.2, *) {
+            controller.canStartPictureInPictureAutomaticallyFromInline = true
         }
-        return view
+        return controller
     }
 
-    func updateUIView(_ uiView: PlayerLayerBackingView, context: Context) {
-        if let layer = uiView.playerLayer {
-            if layer.player !== player {
-                layer.player = player
-            }
-            layer.videoGravity = .resizeAspect
-            onLayerReady(layer)
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if uiViewController.player !== player {
+            uiViewController.player = player
         }
-    }
-}
-
-/// View ma chinh layer cua no LA AVPlayerLayer (backing layer).
-final class PlayerLayerBackingView: UIView {
-    override class var layerClass: AnyClass {
-        AVPlayerLayer.self
+        uiViewController.delegate = context.coordinator
     }
 
-    var playerLayer: AVPlayerLayer? {
-        layer as? AVPlayerLayer
+    /// Delegate cua AVPlayerViewController: chi ghi log cac moc PiP
+    /// (bat dau / da bat / loi / khoi phuc giao dien) vao AppLogger.
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            AppLogger.shared.log("PiP (AVPlayerViewController): sắp bắt đầu thu nhỏ")
+        }
+
+        func playerViewControllerDidStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            AppLogger.shared.log("PiP (AVPlayerViewController): đã bắt đầu thu nhỏ")
+        }
+
+        func playerViewController(_ playerViewController: AVPlayerViewController,
+                                  failedToStartPictureInPictureWithError error: Error) {
+            let nsError = error as NSError
+            AppLogger.shared.log("PiP (AVPlayerViewController): lỗi khởi động \(nsError.domain)/\(nsError.code) \(nsError.localizedDescription)")
+        }
+
+        func playerViewController(_ playerViewController: AVPlayerViewController,
+                                  restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+            AppLogger.shared.log("PiP (AVPlayerViewController): khôi phục giao diện sau khi dừng PiP")
+            completionHandler(true)
+        }
     }
 }

@@ -1,8 +1,32 @@
-# Music Pro by AD — iOS (bản 1.0.3)
+# Music Pro by AD — iOS (bản 1.0.4)
 
 App nghe nhạc YouTube cho iPhone, dựng lại theo Music Pro bản Android đã ngừng hoạt động.
 Cài bằng **TrollStore** (build không ký qua GitHub Actions), máy đích: iPhone 12 Pro / iOS 16.3.1.
 Cài xong mở lên nghe luôn — không đăng nhập, không API key, không kích hoạt. Chỉ cần có mạng.
+
+## Có gì mới ở 1.0.4 (theo bằng chứng log test máy thật của bản 1.0.3)
+
+Bản 1.0.3 đã phát nhạc ngon ở chế độ tiếng (bản gộp itag 18, không còn lỗi tải
+item), nhưng lớp video tự dựng (backing layer) vẫn **không lên hình** trên máy
+thật dù item phát thật và mọi thông số layer đều đúng; cơ chế tháo/gắn layer
+khi ra nền còn bắn lạc (log thấy tháo mà không gắn lại). Bản 1.0.4 thay tận gốc:
+
+- **Video dùng khung chính chủ của Apple:** bỏ hẳn lớp `AVPlayerLayer` tự dựng,
+  chuyển sang **AVPlayerViewController** — khung mà mọi app xem video dùng. Nó
+  tự quản lý layer hiển thị và PiP: ở chế độ video có sẵn bộ điều khiển gốc
+  (tua, toàn màn hình, AirPlay, **nút PiP**) và tự thu nhỏ khi vuốt về Home.
+  Các mốc PiP (bắt đầu/dừng/lỗi) đều ghi log qua delegate.
+- **Chế độ nhạc tắt hẳn rãnh hình trong item:** file gộp vẫn chứa rãnh hình dù
+  chỉ nghe tiếng — khi item sẵn sàng phát ở chế độ nhạc, bộ phát **tắt các rãnh
+  hình** để player đối xử item như tiếng thuần, luật phát nền áp dụng sạch
+  (log: `PLAYER chế độ nhạc: đã tắt <n> rãnh hình trong item`).
+- **Log nhịp nền chẩn đoán phát nền:** phát nền vẫn bị dừng sau vài giây ở nền
+  ở bản trước mà chưa rõ do app bị treo tiến trính hay hệ thống tự dừng player.
+  Nay mỗi lần vào nền với công tắc BẬT, app ghi 1 dòng mở đầu (category của
+  phiên âm thanh + thời gian nền còn lại) rồi **mỗi giây 1 dòng nhịp** (status
+  của player + rate + session), tối đa 20 nhịp, có xin background task đàng
+  hoàng. Nhịp đứt đoạn = app bị treo; nhịp còn mà status về paused = hệ thống
+  dừng player — vòng test này kết luận dứt điểm.
 
 ## Có gì mới ở 1.0.3 (theo bằng chứng log test máy thật của bản 1.0.2)
 
@@ -74,7 +98,7 @@ Bản 1.0.1 phát được (đường ANDROID 17/17 OK) nhưng còn 4 lỗi trê
 
 1. Up toàn bộ cây source này lên 1 repo GitHub (giữ nguyên cấu trúc thư mục).
 2. Đẩy kèm file workflow vào `.github/workflows/build.yml` (trong gói đã có sẵn;
-   khi nhận file rời `build-1.0.3.yml` thì chép nội dung vào đúng đường đó).
+   khi nhận file rời `build-1.0.4.yml` thì chép nội dung vào đúng đường đó).
    Mỗi lần sửa workflow phải **commit mới** — nút Re-run chỉ chạy lại workflow của commit cũ.
 3. Vào tab Actions, chờ job "Build MusicPro (TrollStore IPA)" xanh, tải artifact
    `MusicPro-TrollStore-ipa` về, giải nén được `MusicPro-TrollStore.ipa`.

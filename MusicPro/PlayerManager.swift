@@ -23,12 +23,6 @@ final class PlayerManager: ObservableObject {
 
     let avPlayer = AVPlayer()
 
-    /// Lop video that do PlayerView dang ky (backing layer cua view do).
-    /// Ban 1.0.3: khong con tu tao san AVPlayerLayer roi nua - layer phai
-    /// la layer dang hien tren man hinh thi moi co hinh + gan PiP duoc.
-    private(set) var videoLayer: AVPlayerLayer?
-    @Published var pipSupported = false
-
     var settings: SettingsStore?
     var onTrackStarted: ((Track) -> Void)?
 
@@ -38,8 +32,9 @@ final class PlayerManager: ObservableObject {
     private var backgroundObservers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
-    private var pipController: AVPictureInPictureController?
-    private let pipDelegateProxy = PiPDelegateProxy()
+    private var heartbeatTimer: Timer?
+    private var heartbeatTicks = 0
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var sleepEndDate: Date?
     private var consecutiveFailures = 0
     private var artworkTrackId: String = ""
@@ -51,7 +46,6 @@ final class PlayerManager: ObservableObject {
         setupRemoteCommands()
         setupObservers()
         setupBackgroundObservers()
-        setupPiP()
     }
 
     deinit {
@@ -113,6 +107,12 @@ final class PlayerManager: ObservableObject {
     /// tat thi khoa man hinh / thoat ra man hinh chinh la dung nhac.
     /// Ban 1.0.2: ghi log MOI su kien vao nen / vao lai / gian doan am thanh
     /// kem trang thai cong tac, de lan test sau co bang chung ro rang.
+    /// Ban 1.0.4: bo han co che thao/gan lop video khi ra nen (1.0.3 thao
+    /// xong co lan khong gan lai - khung video mu han); khung video nay la
+    /// AVPlayerViewController tu quan ly. Them "nhip nen": moi lan vao nen
+    /// voi phat nen BAT thi ghi trang thai player moi giay (toi da 20 nhip)
+    /// de phan biet app bi treo tien trinh (nhip dut) voi he thong tu dung
+    /// player (nhip con ma status ve paused).
     private func setupBackgroundObservers() {
         let names: [NSNotification.Name] = [
             UIApplication.didEnterBackgroundNotification,
@@ -128,10 +128,10 @@ final class PlayerManager: ObservableObject {
                     if self.isPlaying {
                         self.pause()
                     }
-                } else if bgOn {
-                    // Phat nen BAT: thao player khoi lop video de he thong
-                    // khong dung phat (xem detachVideoLayerForBackground).
-                    self.detachVideoLayerForBackground()
+                } else if bgOn, name == UIApplication.didEnterBackgroundNotification {
+                    // Phat nen BAT: bat nhip nen de co bang chung trang thai
+                    // player trong thoi gian app o nen.
+                    self.startBackgroundHeartbeat()
                 }
             }
             backgroundObservers.append(token)
@@ -139,10 +139,7 @@ final class PlayerManager: ObservableObject {
         let fgToken = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self = self else { return }
-                if let layer = self.videoLayer, layer.player == nil {
-                    layer.player = self.avPlayer
-                    AppLogger.shared.log("APP vào lại: đã gắn lại lớp video")
-                }
+                self.stopBackgroundHeartbeat(logEnd: true)
                 AppLogger.shared.log("APP vào lại foreground: đang phát=\(self.isPlaying)")
             }
         backgroundObservers.append(fgToken)
@@ -156,73 +153,49 @@ final class PlayerManager: ObservableObject {
         backgroundObservers.append(audioToken)
     }
 
-    // MARK: - PiP (thu nho video)
+    // MARK: - Nhịp nền (chẩn đoán phát nền)
 
-    private func setupPiP() {
-        guard AVPictureInPictureController.isPictureInPictureSupported() else {
-            pipSupported = false
-            AppLogger.shared.log("PiP: máy không hỗ trợ Picture in Picture")
-            return
+    /// Bat khi app vao nen ma phat nen dang BAT: xin 1 background task +
+    /// timer 1 giay ghi trang thai player, toi da 20 nhip. Neu app bi iOS
+    /// treo tien trinh thi timer khong chay duoc -> so nhip dut doan chinh
+    /// la bang chung. Moi chu ky vao/ra nen deu qua start/stop nay, state
+    /// duoc don sach nen khong ro timer/task.
+    private func startBackgroundHeartbeat() {
+        stopBackgroundHeartbeat(logEnd: false)
+        heartbeatTicks = 0
+        let app = UIApplication.shared
+        let remaining = app.backgroundTimeRemaining
+        let remainingText = remaining == .greatestFiniteMagnitude ? "không giới hạn" : "\(Int(remaining))s"
+        AppLogger.shared.log("APP vào nền: nhịp nền bắt đầu (session=\(AVAudioSession.sharedInstance().category.rawValue), thời gian nền còn=\(remainingText))")
+        backgroundTaskID = app.beginBackgroundTask(withName: "MusicProHeartbeat") { [weak self] in
+            self?.stopBackgroundHeartbeat(logEnd: true)
         }
-        // Controller chi tao duoc khi PlayerView dang ky AVPlayerLayer that
-        // qua registerVideoLayer - luc init chua co layer nao tren man hinh.
-        pipSupported = true
-        AppLogger.shared.log("PiP: máy hỗ trợ, chờ PlayerView đăng ký layer")
-    }
-
-    /// PlayerView goi moi khi backing layer cua no duoc tao/cap nhat.
-    /// Luu layer + (tai) tao AVPictureInPictureController tu chinh layer
-    /// dang hien do. Layer khong doi thi khong tao lai controller.
-    func registerVideoLayer(_ layer: AVPlayerLayer) {
-        if videoLayer !== layer {
-            videoLayer = layer
-            pipController = nil
-        }
-        layer.videoGravity = .resizeAspect
-        if layer.player == nil {
-            layer.player = avPlayer
-        }
-        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
-        if pipController == nil {
-            let controller = AVPictureInPictureController(playerLayer: layer)
-            controller?.delegate = pipDelegateProxy
-            if #available(iOS 14.2, *) {
-                controller?.canStartPictureInPictureAutomaticallyFromInline = true
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.heartbeatTicks += 1
+            if self.heartbeatTicks > 20 {
+                self.stopBackgroundHeartbeat(logEnd: true)
+                return
             }
-            pipController = controller
-            let supported = controller != nil
-            AppLogger.shared.log("PiP: đã tạo controller từ layer của PlayerView, sẵn sàng=\(supported)")
-            if pipSupported != supported {
-                // Dang trong luc SwiftUI cap nhat view: day @Published sang
-                // main queue de tranh canh bao publish giua view update.
-                DispatchQueue.main.async { [weak self] in
-                    self?.pipSupported = supported
-                }
-            }
+            AppLogger.shared.log("nhịp nền #\(self.heartbeatTicks): status=\(self.avPlayer.timeControlStatus.rawValue) rate=\(self.avPlayer.rate) session=\(AVAudioSession.sharedInstance().category.rawValue)")
         }
+        RunLoop.main.add(timer, forMode: .common)
+        heartbeatTimer = timer
     }
 
-    /// Khi app ra nen ma phat nen dang BAT: item co hinh ma lop video con
-    /// gan player thi vao nen vai giay la bi he thong dung phat (bang chung
-    /// log 1.0.2: 14:37:53 giu phat -> 14:37:57 da dung). Thao player khoi
-    /// layer de no phat tieng tiep nhu item tieng thuan; vao lai gan lai.
-    /// PiP dang chay thi khong thao (PiP tu quan ly layer).
-    private func detachVideoLayerForBackground() {
-        guard let layer = videoLayer, layer.player != nil else { return }
-        if pipController?.isPictureInPictureActive == true { return }
-        layer.player = nil
-        AppLogger.shared.log("APP vào nền: đã tháo lớp video, phát tiếng tiếp")
-    }
-
-    func togglePiP() {
-        guard let controller = pipController else {
-            AppLogger.shared.log("PiP: không khả dụng (chưa có controller)")
-            return
+    private func stopBackgroundHeartbeat(logEnd: Bool) {
+        let wasActive = heartbeatTimer != nil || backgroundTaskID != .invalid
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
         }
-        if controller.isPictureInPictureActive {
-            controller.stopPictureInPicture()
-        } else {
-            controller.startPictureInPicture()
+        if logEnd && wasActive {
+            AppLogger.shared.log("nhịp nền: kết thúc sau \(heartbeatTicks) nhịp")
+        }
+        if wasActive {
+            heartbeatTicks = 0
         }
     }
 
@@ -230,8 +203,11 @@ final class PlayerManager: ObservableObject {
     /// khong doc duoc) chet o trang thai .failed ma ban truoc khong ai quan
     /// sat nen khong co dong log nao -> gio ghi log + bao loi len giao dien.
     /// Ban 1.0.3: log loi in DU domain + code + underlying error (ban 1.0.2
-    /// chi in "unknown error" nen khong ket luan duoc gi), va khi item video
-    /// san sang phat thi log 1 dong chan doan lop video.
+    /// chi in "unknown error" nen khong ket luan duoc gi).
+    /// Ban 1.0.4: khi item san sang phat - che do video thi log dong chan
+    /// doan VIDEO (so ranh hinh + co hinh); che do nhac thi TAT han cac ranh
+    /// hinh trong item (file gop van chua ranh hinh du chi nghe tieng) de
+    /// player doi xu item nhu tieng thuan, luat phat nen ap dung sach.
     private func observeItemStatus(_ item: AVPlayerItem) {
         itemStatusObservation?.invalidate()
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -250,12 +226,21 @@ final class PlayerManager: ObservableObject {
                 }
             } else if item.status == .readyToPlay {
                 DispatchQueue.main.async {
-                    guard let self = self, self.videoMode else { return }
-                    let videoTracks = item.asset.tracks(withMediaType: .video).count
-                    let size = item.presentationSize
-                    let frameText = self.videoLayer.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "chưa có"
-                    let superText = (self.videoLayer?.superlayer != nil) ? "có" : "không"
-                    AppLogger.shared.log("VIDEO sẵn sàng: rãnh hình=\(videoTracks) cỡ hình=\(Int(size.width))x\(Int(size.height)) layer frame=\(frameText) superlayer=\(superText)")
+                    guard let self = self else { return }
+                    if self.videoMode {
+                        let videoTracks = item.asset.tracks(withMediaType: .video).count
+                        let size = item.presentationSize
+                        AppLogger.shared.log("VIDEO sẵn sàng: rãnh hình=\(videoTracks) cỡ hình=\(Int(size.width))x\(Int(size.height))")
+                    } else {
+                        var disabled = 0
+                        for itemTrack in item.tracks {
+                            if itemTrack.assetTrack?.mediaType == .video, itemTrack.isEnabled {
+                                itemTrack.isEnabled = false
+                                disabled += 1
+                            }
+                        }
+                        AppLogger.shared.log("PLAYER chế độ nhạc: đã tắt \(disabled) rãnh hình trong item")
+                    }
                 }
             }
         }
@@ -519,22 +504,5 @@ final class PlayerManager: ObservableObject {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-    }
-}
-
-/// Delegate cho PiP tach rieng (PlayerManager khong phai NSObject):
-/// chi viec ghi log cac moc bat dau / dung / loi cua PiP.
-private final class PiPDelegateProxy: NSObject, AVPictureInPictureControllerDelegate {
-    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        AppLogger.shared.log("PiP: bắt đầu thu nhỏ video")
-    }
-
-    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        AppLogger.shared.log("PiP: đã dừng thu nhỏ video")
-    }
-
-    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
-                                    failedToStartPictureInPictureWithError error: Error) {
-        AppLogger.shared.log("PiP: lỗi khởi động: \(error.localizedDescription)")
     }
 }
