@@ -18,6 +18,7 @@ final class PlayerManager: ObservableObject {
     @Published var videoMode = false
     @Published var sleepMinutes: Int = 0
     @Published var errorMessage: String?
+    @Published var miniPlayerHidden = false
 
     let avPlayer = AVPlayer()
 
@@ -26,6 +27,8 @@ final class PlayerManager: ObservableObject {
 
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
+    private var backgroundObservers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
     private var sleepEndDate: Date?
     private var consecutiveFailures = 0
@@ -33,9 +36,11 @@ final class PlayerManager: ObservableObject {
     private var artworkImage: UIImage?
 
     init() {
+        AppLogger.shared.startSession()
         setupAudioSession()
         setupRemoteCommands()
         setupObservers()
+        setupBackgroundObservers()
     }
 
     deinit {
@@ -81,6 +86,35 @@ final class PlayerManager: ObservableObject {
             guard let self = self else { return }
             if let item = note.object as? AVPlayerItem, item !== self.avPlayer.currentItem { return }
             self.handleTrackEnded()
+        }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+            guard let self = self else { return }
+            if let item = note.object as? AVPlayerItem, item !== self.avPlayer.currentItem { return }
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            AppLogger.shared.log("PLAYER lỗi phát giữa chừng: \(error?.localizedDescription ?? "?") (code \(error?.code ?? 0))")
+            self.isLoading = false
+            self.errorMessage = "Lỗi phát giữa chừng: \(error?.localizedDescription ?? "không rõ")"
+        }
+    }
+
+    /// Phat nen la cong tac that (mac dinh TAT theo yeu cau cua anh):
+    /// tat thi khoa man hinh / thoat ra man hinh chinh la dung nhac.
+    private func setupBackgroundObservers() {
+        let names: [NSNotification.Name] = [
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.protectedDataWillBecomeUnavailableNotification
+        ]
+        for name in names {
+            let token = NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self else { return }
+                if self.settings?.backgroundPlay == false && self.isPlaying {
+                    AppLogger.shared.log("PLAYER dừng vì phát nền đang TẮT (sự kiện: \(name.rawValue))")
+                    self.pause()
+                }
+            }
+            backgroundObservers.append(token)
         }
     }
 
@@ -135,10 +169,12 @@ final class PlayerManager: ObservableObject {
         guard queueIndex >= 0 && queueIndex < queue.count else { return }
         let track = queue[queueIndex]
         currentTrack = track
+        miniPlayerHidden = false
         errorMessage = nil
         isLoading = true
         currentTime = keepTime
         duration = Double(track.duration)
+        AppLogger.shared.log("PLAYER chọn bài: \"\(track.title)\" - \(track.artist) [\(track.id)]")
 
         let wantVideo = videoOverride ?? !(settings?.videoDefaultOff ?? true)
         Innertube.shared.streamURL(videoId: track.id, wantVideo: wantVideo) { [weak self] result in
@@ -149,6 +185,7 @@ final class PlayerManager: ObservableObject {
                 switch result {
                 case .failure(let error):
                     self.consecutiveFailures += 1
+                    AppLogger.shared.log("PLAYER không phát được \"\(track.title)\": \(error.localizedDescription)")
                     if self.consecutiveFailures < self.queue.count && self.queue.count > 1 {
                         self.errorMessage = "Không phát được \"\(track.title)\", đã chuyển bài kế tiếp"
                         self.queueIndex = (self.queueIndex + 1) % self.queue.count
@@ -160,6 +197,7 @@ final class PlayerManager: ObservableObject {
                 case .success(let picked):
                     self.consecutiveFailures = 0
                     self.videoMode = picked.isVideo
+                    AppLogger.shared.log("PLAYER bắt đầu phát qua \(picked.source), isVideo=\(picked.isVideo)")
                     let asset = AVURLAsset(url: picked.url, options: [
                         "AVURLAssetHTTPHeaderFieldsKey": [
                             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15"
@@ -277,6 +315,24 @@ final class PlayerManager: ObservableObject {
         } else {
             sleepEndDate = nil
         }
+        AppLogger.shared.log("PLAYER hẹn giờ tắt nhạc: \(minutes) phút")
+    }
+
+    /// Tat han trinh phat (nut X o mini player): dung nhac + xoa bai dang chon.
+    func stopAndClear() {
+        avPlayer.pause()
+        avPlayer.replaceCurrentItem(with: nil)
+        currentTrack = nil
+        queue = []
+        queueIndex = -1
+        isPlaying = false
+        isLoading = false
+        currentTime = 0
+        duration = 0
+        errorMessage = nil
+        miniPlayerHidden = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        AppLogger.shared.log("PLAYER đã tắt hẳn (nút X)")
     }
 
     // MARK: - Now Playing (man hinh khoa / Control Center)

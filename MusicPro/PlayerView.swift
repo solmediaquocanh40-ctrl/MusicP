@@ -27,6 +27,15 @@ struct PlayerView: View {
             if let track = player.currentTrack {
                 VStack(spacing: 0) {
                     topBar
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 20)
+                                .onEnded { value in
+                                    // Vuot xuong o vung thanh tren: thu nho trinh phat ve mini
+                                    if value.translation.height > 70 && abs(value.translation.width) < 60 {
+                                        presentationMode.wrappedValue.dismiss()
+                                    }
+                                }
+                        )
                     if let message = player.errorMessage {
                         Text(message)
                             .font(.system(size: 12.5, weight: .semibold))

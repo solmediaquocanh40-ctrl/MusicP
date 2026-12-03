@@ -1,7 +1,8 @@
 import SwiftUI
+import UIKit
 
-/// Tab 2 - Tim kiem: tim bai tren YouTube Music, chu de, thinh hanh theo
-/// quoc gia, nhap playlist YouTube bang link.
+/// Tab Tim kiem: tim bai tren YouTube Music (co goi y khi go), chu de,
+/// nhap playlist YouTube bang link. Thinh hanh/Nhac moi/Nhac hot o tab Kham pha.
 struct SearchView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
@@ -13,8 +14,9 @@ struct SearchView: View {
     @State private var searched = false
     @State private var searchError: String?
 
-    @State private var trending: [Track] = []
-    @State private var isLoadingTrending = false
+    @State private var suggestions: [String] = []
+    @State private var isEditing = false
+    @State private var suggestionWork: DispatchWorkItem?
 
     @State private var importLink: String = ""
     @State private var isImporting = false
@@ -29,6 +31,9 @@ struct SearchView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     searchBar
+                    if isEditing && !suggestions.isEmpty {
+                        suggestionsList
+                    }
                     importCard
                     topicsRow
                     if isSearching {
@@ -40,13 +45,10 @@ struct SearchView: View {
                         .padding(.top, 24)
                     } else if !results.isEmpty {
                         resultsSection
-                    } else {
-                        if searched, let message = searchError {
-                            Text(message)
-                                .foregroundColor(Color.red)
-                                .font(.system(size: 13.5))
-                        }
-                        trendingSection
+                    } else if searched, let message = searchError {
+                        Text(message)
+                            .foregroundColor(Color.red)
+                            .font(.system(size: 13.5))
                     }
                     if player.currentTrack != nil {
                         Spacer().frame(height: 64)
@@ -57,11 +59,6 @@ struct SearchView: View {
             .navigationBarTitle("Tìm kiếm")
         }
         .navigationViewStyle(StackNavigationViewStyle())
-        .onAppear { loadTrendingIfNeeded() }
-        .onChange(of: settings.country) { _ in
-            trending = []
-            loadTrendingIfNeeded()
-        }
         .sheet(item: $pickerTrack) { track in
             PlaylistPickerView(track: track).environmentObject(library)
         }
@@ -73,10 +70,14 @@ struct SearchView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundColor(Color.gray)
-            TextField("Tìm bài hát, ca sĩ...", text: $query, onCommit: doSearch)
+            TextField("Tìm bài hát, ca sĩ...", text: $query, onEditingChanged: { editing in
+                isEditing = editing
+                if editing { scheduleSuggestions() }
+            }, onCommit: doSearch)
                 .font(.system(size: 15))
+                .onChange(of: query) { _ in scheduleSuggestions() }
             if !query.isEmpty {
-                Button(action: { query = ""; results = []; searched = false }) {
+                Button(action: { query = ""; results = []; searched = false; suggestions = [] }) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(Color.gray)
                 }
@@ -90,6 +91,52 @@ struct SearchView: View {
         .padding(.vertical, 11)
         .background(Color(red: 0.937, green: 0.925, blue: 0.980))
         .cornerRadius(12)
+    }
+
+    private var suggestionsList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(suggestions, id: \.self) { suggestion in
+                Button(action: {
+                    query = suggestion
+                    doSearch()
+                }) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color.gray)
+                        Text(suggestion)
+                            .font(.system(size: 14.5))
+                            .foregroundColor(Color.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "arrow.up.left")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color.gray)
+                    }
+                    .padding(.vertical, 9)
+                }
+                .buttonStyle(PlainButtonStyle())
+                Divider()
+            }
+        }
+    }
+
+    private func scheduleSuggestions() {
+        suggestionWork?.cancel()
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isEditing, keyword.count >= 1 else {
+            suggestions = []
+            return
+        }
+        let work = DispatchWorkItem {
+            Innertube.shared.suggestions(query: keyword) { list in
+                DispatchQueue.main.async {
+                    suggestions = list.filter { $0.lowercased() != keyword.lowercased() }
+                }
+            }
+        }
+        suggestionWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     private var importCard: some View {
@@ -181,38 +228,14 @@ struct SearchView: View {
         }
     }
 
-    private var trendingSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Thịnh hành tại \(settings.countryName)")
-                    .font(.system(size: 16, weight: .bold))
-                if isLoadingTrending {
-                    ProgressView()
-                }
-            }
-            if trending.isEmpty && !isLoadingTrending {
-                Text("Chưa tải được danh sách thịnh hành. Kiểm tra mạng rồi mở lại tab này nhé.")
-                    .foregroundColor(Color.gray)
-                    .font(.system(size: 13.5))
-            }
-            ForEach(Array(trending.enumerated()), id: \.element.id) { pair in
-                Button(action: { player.play(track: pair.element, in: trending) }) {
-                    TrackRow(track: pair.element,
-                             isCurrent: player.currentTrack?.id == pair.element.id,
-                             rank: pair.offset + 1,
-                             onMore: { pickerTrack = pair.element })
-                }
-                .buttonStyle(PlainButtonStyle())
-                Divider()
-            }
-        }
-    }
-
     // MARK: - Actions
 
     private func doSearch() {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        isEditing = false
+        suggestions = []
         isSearching = true
         searchError = nil
         Innertube.shared.search(query: keyword) { result in
@@ -228,19 +251,6 @@ struct SearchView: View {
                 case .failure:
                     results = []
                     searchError = "Tìm kiếm thất bại. Kiểm tra mạng rồi thử lại nhé."
-                }
-            }
-        }
-    }
-
-    private func loadTrendingIfNeeded() {
-        guard trending.isEmpty, !isLoadingTrending else { return }
-        isLoadingTrending = true
-        Innertube.shared.trending(country: settings.country) { result in
-            DispatchQueue.main.async {
-                isLoadingTrending = false
-                if case .success(let tracks) = result {
-                    trending = tracks
                 }
             }
         }

@@ -1,15 +1,17 @@
 import Foundation
 
-/// Client Innertube (API noi bo cua YouTube / YouTube Music) - khong can
-/// dang nhap, khong can API key ca nhan. Dung cho: tim kiem, lay danh sach
-/// thinh hanh (qua cau tim kiem theo quoc gia), nhap playlist, va lay link
-/// stream de phat. Luu y: YouTube doi API la phai cap nhat lai client nay.
+/// Client lay nhac tu YouTube: tim kiem + goi y (Innertube YouTube Music),
+/// lay link phat qua NHIEU duong du phong (6 client Innertube -> Piped ->
+/// Invidious). Moi lan thu deu ghi log chi tiet (client nao, trang thai
+/// phat, ly do bi chan, so dinh dang co link) vao MusicPro.log de gui loi.
+/// Khong can dang nhap, khong can API key ca nhan.
 final class Innertube {
     static let shared = Innertube()
 
-    private let webKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"   // WEB_REMIX (YouTube Music web)
-    private let androidKey = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w" // ANDROID (YouTube app)
-    private let iosKey = "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc"     // IOS (YouTube app)
+    private let webKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"    // WEB_REMIX (YouTube Music web)
+    private let androidKey = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w"  // ANDROID / ANDROID_VR
+    private let iosKey = "AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc"      // IOS
+    private let mainKey = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"     // WEB nhung (www.youtube.com)
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -17,9 +19,16 @@ final class Innertube {
         return URLSession(configuration: config)
     }()
 
+    private let webUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.3 Mobile/15E148 Safari/604.1"
+    private let desktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    private func log(_ message: String) {
+        AppLogger.shared.log(message)
+    }
+
     // MARK: - HTTP helpers
 
-    private func postJSON(urlString: String, body: [String: Any], userAgent: String,
+    private func postJSON(urlString: String, body: [String: Any], userAgent: String, tag: String,
                           completion: @escaping (Result<[String: Any], NSError>) -> Void) {
         guard let url = URL(string: urlString) else {
             completion(.failure(NSError(domain: "Innertube", code: -1,
@@ -30,21 +39,50 @@ final class Innertube {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://music.youtube.com", forHTTPHeaderField: "Origin")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [])
-        session.dataTask(with: request) { data, response, error in
+        session.dataTask(with: request) { [weak self] data, response, error in
+            let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             if let error = error {
+                self?.log("\(tag): lỗi mạng HTTP \(httpCode) - \(error.localizedDescription)")
                 completion(.failure(error as NSError))
                 return
             }
             guard let data = data,
                   let object = try? JSONSerialization.jsonObject(with: data, options: []),
                   let dict = object as? [String: Any] else {
+                self?.log("\(tag): HTTP \(httpCode) nhưng phản hồi không phải JSON")
                 completion(.failure(NSError(domain: "Innertube", code: -2,
                                             userInfo: [NSLocalizedDescriptionKey: "Phản hồi không đọc được"])))
                 return
             }
             completion(.success(dict))
+        }.resume()
+    }
+
+    private func getJSON(urlString: String, userAgent: String, tag: String,
+                         completion: @escaping (Result<Any, NSError>) -> Void) {
+        guard let url = URL(string: urlString) else {
+            completion(.failure(NSError(domain: "Innertube", code: -1,
+                                        userInfo: [NSLocalizedDescriptionKey: "URL không hợp lệ"])))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        session.dataTask(with: request) { [weak self] data, response, error in
+            let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if let error = error {
+                self?.log("\(tag): lỗi mạng HTTP \(httpCode) - \(error.localizedDescription)")
+                completion(.failure(error as NSError))
+                return
+            }
+            guard let data = data,
+                  let object = try? JSONSerialization.jsonObject(with: data, options: []) else {
+                self?.log("\(tag): HTTP \(httpCode) nhưng phản hồi không phải JSON")
+                completion(.failure(NSError(domain: "Innertube", code: -2,
+                                            userInfo: [NSLocalizedDescriptionKey: "Phản hồi không đọc được"])))
+                return
+            }
+            completion(.success(object))
         }.resume()
     }
 
@@ -57,8 +95,6 @@ final class Innertube {
         ]]]
     }
 
-    private let webUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.3 Mobile/15E148 Safari/604.1"
-
     // MARK: - JSON digging helpers
 
     private func dig(_ dict: [String: Any]?, _ path: [String]) -> Any? {
@@ -70,7 +106,6 @@ final class Innertube {
         return current
     }
 
-    /// Tim dict con dau tien (theo chieu sau) chua khoa cho truoc.
     private func findDict(forKey key: String, in value: Any) -> [String: Any]? {
         if let dict = value as? [String: Any] {
             if let child = dict[key] as? [String: Any] { return child }
@@ -85,7 +120,6 @@ final class Innertube {
         return nil
     }
 
-    /// Tim moi dict co khoa cho truoc (dung de gom cac muc bai hat).
     private func findAllDicts(forKey key: String, in value: Any, into result: inout [[String: Any]]) {
         if let dict = value as? [String: Any] {
             if let child = dict[key] as? [String: Any] { result.append(child) }
@@ -110,7 +144,6 @@ final class Innertube {
         return t.allSatisfy { $0.isNumber || $0 == ":" }
     }
 
-    /// Parse 1 muc musicResponsiveListItemRenderer thanh Track.
     private func parseSongItem(_ renderer: [String: Any]) -> Track? {
         guard let flexColumns = renderer["flexColumns"] as? [[String: Any]],
               flexColumns.count >= 1 else { return nil }
@@ -165,15 +198,14 @@ final class Innertube {
         return tracks
     }
 
-    // MARK: - Search
+    // MARK: - Search + suggestions
 
     func search(query: String, completion: @escaping (Result<[Track], NSError>) -> Void) {
-        // params = chi loc Bai hat (Songs) cua YouTube Music
         var body = webContext()
         body["query"] = query
-        body["params"] = "EgWKAQIIAWoKEAoQAxAEEAUQCg=="
+        body["params"] = "EgWKAQIIAWoKEAoQAxAEEAUQCg==" // chi loc Bai hat
         postJSON(urlString: "https://music.youtube.com/youtubei/v1/search?key=\(webKey)&prettyPrint=false",
-                 body: body, userAgent: webUA) { [weak self] result in
+                 body: body, userAgent: webUA, tag: "SEARCH") { [weak self] result in
             guard let self = self else { return }
             switch result {
             case .failure(let error):
@@ -181,16 +213,20 @@ final class Innertube {
             case .success(let json):
                 let tracks = self.parseTracks(fromJSON: json)
                 if !tracks.isEmpty {
+                    self.log("SEARCH \"\(query)\" -> \(tracks.count) bài")
                     completion(.success(tracks))
                 } else {
-                    // Thu lai khong loc (doi khi params loc lam rong ket qua)
                     var plain = self.webContext()
                     plain["query"] = query
                     self.postJSON(urlString: "https://music.youtube.com/youtubei/v1/search?key=\(self.webKey)&prettyPrint=false",
-                                  body: plain, userAgent: self.webUA) { second in
+                                  body: plain, userAgent: self.webUA, tag: "SEARCH-RETRY") { second in
                         switch second {
-                        case .failure(let error): completion(.failure(error))
-                        case .success(let json2): completion(.success(self.parseTracks(fromJSON: json2)))
+                        case .failure(let error):
+                            completion(.failure(error))
+                        case .success(let json2):
+                            let tracks2 = self.parseTracks(fromJSON: json2)
+                            self.log("SEARCH \"\(query)\" (không lọc) -> \(tracks2.count) bài")
+                            completion(.success(tracks2))
                         }
                     }
                 }
@@ -198,20 +234,64 @@ final class Innertube {
         }
     }
 
-    /// Danh sach thinh hanh theo quoc gia: dung cau tim kiem dac trung cua tung nuoc.
-    func trending(country: String, completion: @escaping (Result<[Track], NSError>) -> Void) {
-        let queries: [String: String] = [
-            "VN": "nhạc trẻ hot thịnh hành 2026",
-            "US": "top hits 2026 billboard",
-            "KR": "kpop hot hits 2026",
-            "JP": "jpop hot hits 2026"
+    /// Goi y khi dang go (endpoint goi y cong khai cua Google cho YouTube).
+    func suggestions(query: String, completion: @escaping ([String]) -> Void) {
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let urlString = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=vi&q=\(encoded)"
+        getJSON(urlString: urlString, userAgent: webUA, tag: "SUGGEST") { result in
+            switch result {
+            case .failure:
+                completion([])
+            case .success(let object):
+                if let array = object as? [Any], array.count >= 2,
+                   let list = array[1] as? [String] {
+                    completion(list)
+                } else {
+                    completion([])
+                }
+            }
+        }
+    }
+
+    // MARK: - Explore (Thinh hanh / Nhac moi / Nhac hot)
+
+    enum ExploreKind: String {
+        case trending
+        case newReleases
+        case hot
+    }
+
+    func explore(kind: ExploreKind, country: String, completion: @escaping (Result<[Track], NSError>) -> Void) {
+        let queries: [ExploreKind: [String: String]] = [
+            .trending: [
+                "VN": "nhạc trẻ hot thịnh hành 2026",
+                "US": "top hits 2026 billboard",
+                "KR": "kpop hot hits 2026",
+                "JP": "jpop hot hits 2026"
+            ],
+            .newReleases: [
+                "VN": "nhạc mới phát hành tuần này",
+                "US": "new music releases this week",
+                "KR": "kpop new releases this week",
+                "JP": "jpop new releases this week"
+            ],
+            .hot: [
+                "VN": "nhạc hot nhất hiện nay",
+                "US": "hot hits right now",
+                "KR": "kpop hot hits right now",
+                "JP": "jpop hot hits right now"
+            ]
         ]
-        search(query: queries[country] ?? queries["VN"]!, completion: completion)
+        let query = queries[kind]?[country] ?? queries[kind]?["VN"] ?? "nhạc hot"
+        search(query: query, completion: completion)
+    }
+
+    func trending(country: String, completion: @escaping (Result<[Track], NSError>) -> Void) {
+        explore(kind: .trending, country: country, completion: completion)
     }
 
     // MARK: - Playlist import
 
-    /// Trich playlistId tu link YouTube / YouTube Music.
     static func extractPlaylistId(from text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("PL") || trimmed.hasPrefix("OLAK") || trimmed.hasPrefix("RD") {
@@ -237,7 +317,7 @@ final class Innertube {
                 body["browseId"] = "VL" + id
             }
             postJSON(urlString: "https://music.youtube.com/youtubei/v1/browse?key=\(webKey)&prettyPrint=false",
-                     body: body, userAgent: webUA) { [weak self] result in
+                     body: body, userAgent: webUA, tag: "PLAYLIST") { [weak self] result in
                 guard let self = self else { return }
                 switch result {
                 case .failure(let error):
@@ -254,7 +334,6 @@ final class Innertube {
                     for track in pageTracks where !collected.contains(where: { $0.id == track.id }) {
                         collected.append(track)
                     }
-                    // Trang tiep theo (toi da 3 trang ~ 300 bai)
                     var nextToken: String?
                     if let shelf = self.findDict(forKey: "musicPlaylistShelfRenderer", in: json),
                        let continuations = shelf["continuations"] as? [[String: Any]],
@@ -264,6 +343,7 @@ final class Innertube {
                     if let token = nextToken, depth < 2 {
                         page(continuation: token, depth: depth + 1)
                     } else {
+                        self.log("PLAYLIST \"\(title)\" -> \(collected.count) bài")
                         completion(.success((title, collected)))
                     }
                 }
@@ -277,108 +357,246 @@ final class Innertube {
     private struct ClientSpec {
         var name: String
         var key: String
+        var host: String
         var userAgent: String
-        var context: [String: Any]
+        var makeContext: (String) -> [String: Any]
     }
 
     private func playerClients() -> [ClientSpec] {
         [
-            ClientSpec(
-                name: "ANDROID",
-                key: androidKey,
-                userAgent: "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip",
-                context: ["client": [
-                    "clientName": "ANDROID",
-                    "clientVersion": "19.09.37",
-                    "androidSdkVersion": 30,
-                    "hl": "en",
-                    "gl": "US"
-                ]]
-            ),
-            ClientSpec(
-                name: "IOS",
-                key: iosKey,
-                userAgent: "com.google.ios.youtube/19.09.3 (iPhone16,2; U; CPU iOS 17_4 like Mac OS X;)",
-                context: ["client": [
-                    "clientName": "IOS",
-                    "clientVersion": "19.09.3",
-                    "deviceModel": "iPhone16,2",
-                    "hl": "en",
-                    "gl": "US"
-                ]]
-            ),
-            ClientSpec(
-                name: "WEB",
-                key: webKey,
-                userAgent: webUA,
-                context: ["client": [
-                    "clientName": "WEB",
-                    "clientVersion": "2.20241127.01.00",
-                    "hl": "en",
-                    "gl": "US"
-                ]]
-            )
+            // ANDROID_VR: nhom client lau nay khong doi PO token
+            ClientSpec(name: "ANDROID_VR", key: androidKey, host: "https://www.youtube.com",
+                       userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                       makeContext: { _ in ["client": [
+                           "clientName": "ANDROID_VR",
+                           "clientVersion": "1.65.10",
+                           "deviceMake": "Oculus",
+                           "deviceModel": "Quest 3",
+                           "androidSdkVersion": 32,
+                           "osName": "Android",
+                           "osVersion": "12L",
+                           "hl": "en", "gl": "US"
+                       ]] }),
+            // TVHTML5 nhung: duong embed cho TV, thuong khong doi PO token
+            ClientSpec(name: "TV_EMBED", key: mainKey, host: "https://www.youtube.com",
+                       userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                       makeContext: { videoId in [
+                           "client": [
+                               "clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                               "clientVersion": "2.0",
+                               "hl": "en", "gl": "US"
+                           ],
+                           "thirdParty": ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
+                       ] }),
+            // WEB nhung
+            ClientSpec(name: "WEB_EMBED", key: mainKey, host: "https://www.youtube.com",
+                       userAgent: desktopUA,
+                       makeContext: { videoId in [
+                           "client": [
+                               "clientName": "WEB_EMBEDDED_PLAYER",
+                               "clientVersion": "1.20250909.01.00",
+                               "hl": "en", "gl": "US"
+                           ],
+                           "thirdParty": ["embedUrl": "https://www.youtube.com/embed/\(videoId)"]
+                       ] }),
+            // ANDROID ban moi
+            ClientSpec(name: "ANDROID", key: androidKey, host: "https://www.youtube.com",
+                       userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                       makeContext: { _ in ["client": [
+                           "clientName": "ANDROID",
+                           "clientVersion": "20.10.38",
+                           "androidSdkVersion": 34,
+                           "hl": "en", "gl": "US"
+                       ]] }),
+            // IOS ban moi
+            ClientSpec(name: "IOS", key: iosKey, host: "https://www.youtube.com",
+                       userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)",
+                       makeContext: { _ in ["client": [
+                           "clientName": "IOS",
+                           "clientVersion": "20.10.4",
+                           "deviceMake": "Apple",
+                           "deviceModel": "iPhone16,2",
+                           "osName": "iPhone",
+                           "osVersion": "18.2.1.22C161",
+                           "hl": "en", "gl": "US"
+                       ]] }),
+            // WEB_REMIX (YouTube Music)
+            ClientSpec(name: "WEB_REMIX", key: webKey, host: "https://music.youtube.com",
+                       userAgent: webUA,
+                       makeContext: { _ in ["client": [
+                           "clientName": "WEB_REMIX",
+                           "clientVersion": "1.20241127.01.00",
+                           "hl": "en", "gl": "US"
+                       ]] })
         ]
     }
 
-    /// Lay link stream truc tiep. wantVideo = true -> ban co hinh (itag 22/18),
-    /// false -> chi am thanh (bitrate cao nhat). Thu lan luot 3 client.
+    /// Lay link stream truc tiep. Thu: 6 client Innertube -> Piped -> Invidious.
     func streamURL(videoId: String, wantVideo: Bool,
-                   completion: @escaping (Result<(url: URL, isVideo: Bool), NSError>) -> Void) {
+                   completion: @escaping (Result<(url: URL, isVideo: Bool, source: String), NSError>) -> Void) {
+        log("STREAM bắt đầu: video=\(videoId) wantVideo=\(wantVideo)")
         let clients = playerClients()
 
-        func attempt(index: Int) {
+        func failAll(_ summary: String) {
+            log("STREAM THẤT BẠI mọi đường: \(summary)")
+            completion(.failure(NSError(domain: "Innertube", code: -3, userInfo: [
+                NSLocalizedDescriptionKey: "Không lấy được link phát ở mọi đường. Gửi file log ở tab Thêm > Nhật ký cho em xem nhé."
+            ])))
+        }
+
+        func attemptInvidious(index: Int, priorSummary: String) {
+            let instances = [
+                "https://inv.nadeko.net",
+                "https://invidious.nerdvpn.de",
+                "https://yt.chocolatemoo53.com"
+            ]
+            if index >= instances.count {
+                failAll(priorSummary)
+                return
+            }
+            let base = instances[index]
+            getJSON(urlString: "\(base)/api/v1/videos/\(videoId)", userAgent: desktopUA,
+                    tag: "STREAM invidious[\(index)]") { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .failure:
+                    attemptInvidious(index: index + 1, priorSummary: priorSummary)
+                case .success(let object):
+                    guard let json = object as? [String: Any] else {
+                        attemptInvidious(index: index + 1, priorSummary: priorSummary)
+                        return
+                    }
+                    if wantVideo {
+                        let formatStreams = json["formatStreams"] as? [[String: Any]] ?? []
+                        let direct = formatStreams.filter { ($0["url"] as? String) != nil }
+                        if let best = direct.last, let urlString = best["url"] as? String, let url = URL(string: urlString) {
+                            self.log("STREAM OK qua Invidious \(base) (có hình)")
+                            completion(.success((url, true, "Invidious")))
+                            return
+                        }
+                    }
+                    let adaptive = json["adaptiveFormats"] as? [[String: Any]] ?? []
+                    let audios = adaptive.filter {
+                        (($0["type"] as? String) ?? "").hasPrefix("audio") && ($0["url"] as? String) != nil
+                    }
+                    let best = audios.max(by: {
+                        (Int(($0["bitrate"] as? String) ?? "0") ?? 0) < (Int(($1["bitrate"] as? String) ?? "0") ?? 0)
+                    })
+                    if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
+                        self.log("STREAM OK qua Invidious \(base) (chỉ tiếng)")
+                        completion(.success((url, false, "Invidious")))
+                    } else {
+                        self.log("STREAM invidious \(base): không có định dạng audio có link (adaptive=\(adaptive.count))")
+                        attemptInvidious(index: index + 1, priorSummary: priorSummary)
+                    }
+                }
+            }
+        }
+
+        func attemptPiped(index: Int) {
+            let instances = [
+                "https://pipedapi.adminforge.de",
+                "https://pipedapi.reallyaweso.me",
+                "https://pipedapi.leptons.xyz",
+                "https://pipedapi.kavin.rocks"
+            ]
+            if index >= instances.count {
+                attemptInvidious(index: 0, priorSummary: "Innertube + Piped đều trượt")
+                return
+            }
+            let base = instances[index]
+            getJSON(urlString: "\(base)/streams/\(videoId)", userAgent: desktopUA,
+                    tag: "STREAM piped[\(index)]") { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .failure:
+                    attemptPiped(index: index + 1)
+                case .success(let object):
+                    guard let json = object as? [String: Any] else {
+                        attemptPiped(index: index + 1)
+                        return
+                    }
+                    if wantVideo {
+                        let formatStreams = json["formatStreams"] as? [[String: Any]] ?? []
+                        let direct = formatStreams.filter { ($0["url"] as? String) != nil }
+                        if let best = direct.last, let urlString = best["url"] as? String, let url = URL(string: urlString) {
+                            self.log("STREAM OK qua Piped \(base) (có hình)")
+                            completion(.success((url, true, "Piped")))
+                            return
+                        }
+                    }
+                    let audioStreams = json["audioStreams"] as? [[String: Any]] ?? []
+                    let direct = audioStreams.filter { ($0["url"] as? String) != nil }
+                    let best = direct.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
+                    if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
+                        self.log("STREAM OK qua Piped \(base) (chỉ tiếng)")
+                        completion(.success((url, false, "Piped")))
+                    } else {
+                        self.log("STREAM piped \(base): không có audio stream có link (audioStreams=\(audioStreams.count))")
+                        attemptPiped(index: index + 1)
+                    }
+                }
+            }
+        }
+
+        func attemptClient(index: Int) {
             if index >= clients.count {
-                completion(.failure(NSError(domain: "Innertube", code: -3, userInfo: [
-                    NSLocalizedDescriptionKey: "Không lấy được link phát (video có thể bị giới hạn tuổi/khu vực)"
-                ])))
+                attemptPiped(index: 0)
                 return
             }
             let client = clients[index]
             let body: [String: Any] = [
-                "context": client.context,
+                "context": client.makeContext(videoId),
                 "videoId": videoId,
                 "contentCheckOk": true,
                 "racyCheckOk": true,
                 "playbackContext": ["contentPlaybackContext": ["vis": 0, "splay": false]]
             ]
-            postJSON(urlString: "https://www.youtube.com/youtubei/v1/player?key=\(client.key)&prettyPrint=false",
-                     body: body, userAgent: client.userAgent) { [weak self] result in
+            postJSON(urlString: "\(client.host)/youtubei/v1/player?key=\(client.key)&prettyPrint=false",
+                     body: body, userAgent: client.userAgent, tag: "STREAM \(client.name)") { [weak self] result in
                 guard let self = self else { return }
                 switch result {
                 case .failure:
-                    attempt(index: index + 1)
+                    attemptClient(index: index + 1)
                 case .success(let json):
-                    if let picked = self.pickStream(fromJSON: json, wantVideo: wantVideo) {
-                        completion(.success(picked))
+                    let picked = self.pickStream(fromJSON: json, wantVideo: wantVideo, clientName: client.name)
+                    if let picked = picked {
+                        self.log("STREAM OK qua \(client.name) (isVideo=\(picked.1))")
+                        completion(.success((picked.0, picked.1, client.name)))
                     } else {
-                        attempt(index: index + 1)
+                        attemptClient(index: index + 1)
                     }
                 }
             }
         }
-        attempt(index: 0)
+        attemptClient(index: 0)
     }
 
-    private func pickStream(fromJSON json: [String: Any], wantVideo: Bool) -> (url: URL, isVideo: Bool)? {
-        guard let streaming = json["streamingData"] as? [String: Any] else { return nil }
+    /// Doc playabilityStatus + streamingData, ghi log day du, tra link neu co.
+    private func pickStream(fromJSON json: [String: Any], wantVideo: Bool, clientName: String) -> (url: URL, isVideo: Bool)? {
+        let playability = json["playabilityStatus"] as? [String: Any]
+        let status = playability?["status"] as? String ?? "?"
+        let reason = playability?["reason"] as? String ?? ""
+        guard let streaming = json["streamingData"] as? [String: Any] else {
+            log("STREAM \(clientName): status=\(status) reason=\"\(reason)\" KHÔNG có streamingData")
+            return nil
+        }
+        let formats = streaming["formats"] as? [[String: Any]] ?? []
+        let adaptive = streaming["adaptiveFormats"] as? [[String: Any]] ?? []
+        let audios = adaptive.filter { (($0["mimeType"] as? String) ?? "").hasPrefix("audio") }
+        let audiosWithURL = audios.filter { ($0["url"] as? String) != nil }
+        let formatsWithURL = formats.filter { ($0["url"] as? String) != nil }
+        log("STREAM \(clientName): status=\(status) reason=\"\(reason)\" formats=\(formats.count)(url \(formatsWithURL.count)) audio=\(audios.count)(url \(audiosWithURL.count))")
 
         if wantVideo {
-            let formats = streaming["formats"] as? [[String: Any]] ?? []
-            let direct = formats.filter { ($0["url"] as? String) != nil }
-            let preferred = direct.first(where: { ($0["itag"] as? Int) == 22 })
-                ?? direct.first(where: { ($0["itag"] as? Int) == 18 })
-                ?? direct.first
+            let preferred = formatsWithURL.first(where: { ($0["itag"] as? Int) == 22 })
+                ?? formatsWithURL.first(where: { ($0["itag"] as? Int) == 18 })
+                ?? formatsWithURL.first
             if let format = preferred, let urlString = format["url"] as? String, let url = URL(string: urlString) {
                 return (url, true)
             }
         }
-
-        let adaptive = streaming["adaptiveFormats"] as? [[String: Any]] ?? []
-        let audios = adaptive.filter {
-            (($0["mimeType"] as? String) ?? "").hasPrefix("audio") && ($0["url"] as? String) != nil
-        }
-        let best = audios.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
+        let best = audiosWithURL.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
         if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
             return (url, false)
         }

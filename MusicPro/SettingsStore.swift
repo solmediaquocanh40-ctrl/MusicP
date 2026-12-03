@@ -55,6 +55,10 @@ final class SettingsStore: ObservableObject {
     @Published var videoDefaultOff: Bool {
         didSet { UserDefaults.standard.set(videoDefaultOff, forKey: "videoDefaultOff") }
     }
+    /// Phat nen khi tat man hinh: cong tac that, MAC DINH TAT (theo yeu cau cua anh).
+    @Published var backgroundPlay: Bool {
+        didSet { UserDefaults.standard.set(backgroundPlay, forKey: "backgroundPlay") }
+    }
     @Published var country: String {
         didSet { UserDefaults.standard.set(country, forKey: "country") }
     }
@@ -84,5 +88,6 @@ final class SettingsStore: ObservableObject {
         }
         self.country = d.string(forKey: "country") ?? "VN"
         self.themeRaw = d.integer(forKey: "themeRaw")
+        self.backgroundPlay = d.bool(forKey: "backgroundPlay") // chua tung bat = false (mac dinh TAT)
     }
 }

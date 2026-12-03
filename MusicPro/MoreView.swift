@@ -6,6 +6,7 @@ struct MoreView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var settings: SettingsStore
+    @State private var showLog = false
 
     private let sleepOptions = [0, 5, 10, 15, 30, 45, 60]
 
@@ -21,16 +22,13 @@ struct MoreView: View {
                                 .foregroundColor(Color.gray)
                         }
                     }
-                    HStack {
+                    Toggle(isOn: $settings.backgroundPlay) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Phát nền khi tắt màn hình")
-                            Text("Luôn bật: khoá máy vẫn nghe tiếp, điều khiển ở màn hình khoá")
+                            Text("Mặc định TẮT theo yêu cầu của anh: tắt thì khoá màn hình là dừng nhạc, bật thì nghe tiếp và điều khiển ở màn hình khoá")
                                 .font(.system(size: 12))
                                 .foregroundColor(Color.gray)
                         }
-                        Spacer()
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(Color(red: 0.020, green: 0.588, blue: 0.412))
                     }
                     Picker("Hẹn giờ tắt nhạc", selection: sleepBinding) {
                         ForEach(sleepOptions, id: \.self) { minutes in
@@ -86,11 +84,30 @@ struct MoreView: View {
                     .disabled(library.recents.isEmpty)
                 }
 
-                Section(footer: Text("Music Pro by AD • Phiên bản 1.0.0\nCài bằng TrollStore • iOS 16.3.1\nNhạc phát trực tuyến từ YouTube, cần có mạng khi nghe.")) {
+                Section(header: Text("Nhật ký"),
+                        footer: Text("Log ghi lại từng lần lấy link phát (đường nào chạy, đường nào bị chặn, lý do). App có lỗi thì mở log, bấm nút gửi ở góc phải trên rồi gửi file cho em.")) {
+                    Button(action: { showLog = true }) {
+                        HStack {
+                            Image(systemName: "doc.text.magnifyingglass")
+                            Text("Xem & gửi log lỗi")
+                                .foregroundColor(Color.primary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color.gray)
+                        }
+                    }
+                    Button(action: { AppLogger.shared.clear() }) {
+                        Text("Xoá log")
+                            .foregroundColor(Color.red)
+                    }
+                }
+
+                Section(footer: Text("Music Pro by AD • Phiên bản 1.0.1\nCài bằng TrollStore • iOS 16.3.1\nNhạc phát trực tuyến từ YouTube, cần có mạng khi nghe.")) {
                     HStack {
                         Text("Phiên bản")
                         Spacer()
-                        Text("1.0.0")
+                        Text("1.0.1")
                             .foregroundColor(Color.gray)
                     }
                 }
@@ -106,6 +123,9 @@ struct MoreView: View {
             .navigationBarTitle("Thêm")
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .sheet(isPresented: $showLog) {
+            LogView()
+        }
     }
 
     private var sleepBinding: Binding<Int> {

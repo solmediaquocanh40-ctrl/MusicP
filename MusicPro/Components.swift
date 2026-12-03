@@ -137,6 +137,13 @@ struct MiniPlayerView: View {
                             .frame(width: 34, height: 34)
                     }
                     .buttonStyle(PlainButtonStyle())
+                    Button(action: { player.stopAndClear() }) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(Color.white.opacity(0.85))
+                            .frame(width: 30, height: 34)
+                    }
+                    .buttonStyle(PlainButtonStyle())
                 }
             }
             .padding(.horizontal, 10)
@@ -147,6 +154,19 @@ struct MiniPlayerView: View {
         .shadow(color: Color.black.opacity(0.25), radius: 10, x: 0, y: 4)
         .padding(.horizontal, 10)
         .onTapGesture { onOpen() }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 18)
+                .onEnded { value in
+                    // Vuot xuong: an thanh phat (nhac van phat, cham nut not nhac de hien lai)
+                    if value.translation.height > 32 && abs(value.translation.width) < 60 {
+                        player.miniPlayerHidden = true
+                    }
+                    // Vuot len: mo trinh phat to
+                    if value.translation.height < -32 && abs(value.translation.width) < 60 {
+                        onOpen()
+                    }
+                }
+        )
     }
 
     private var progressFraction: CGFloat {
@@ -239,4 +259,33 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+/// Man xem log loi (tab Them > Nhat ky): doc MusicPro.log, co nut gui file.
+struct LogView: View {
+    @Environment(\.presentationMode) var presentationMode
+    @State private var content: String = ""
+    @State private var showShare = false
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                Text(content)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .navigationBarTitle("Nhật ký lỗi", displayMode: .inline)
+            .navigationBarItems(
+                leading: Button("Đóng") { presentationMode.wrappedValue.dismiss() },
+                trailing: Button(action: { showShare = true }) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+            )
+            .onAppear { content = AppLogger.shared.readLog() }
+            .sheet(isPresented: $showShare) {
+                ShareSheet(items: [AppLogger.shared.fileURL])
+            }
+        }
+    }
 }
