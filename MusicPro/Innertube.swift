@@ -438,9 +438,20 @@ final class Innertube {
     /// Lay link stream truc tiep. Thu lan luot: ANDROID (duong da chung minh
     /// tren may that o 1.0.1) -> IOS -> WEB_REMIX -> ANDROID_VR -> TV nhung
     /// -> WEB nhung -> Piped -> Invidious.
-    func streamURL(videoId: String, wantVideo: Bool,
-                   completion: @escaping (Result<(url: URL, isVideo: Bool, source: String), NSError>) -> Void) {
-        log("STREAM bắt đầu: video=\(videoId) wantVideo=\(wantVideo)")
+    /// Ban 1.0.5: them tham so forceMuxed va tra them isAdaptive trong ket
+    /// qua, phuc vu 2 viec:
+    /// - Che do nhac thuan (wantVideo=false, forceMuxed=false): uu tien
+    ///   TIENG TACH (adaptive, ep AAC) - file tieng thuan thi phat nen sach,
+    ///   khong dinh luat "file co hinh ra nen bi dung" nhu ban gop. Kem theo
+    ///   la danh tinh client Android o phia AVPlayer (PlayerManager gan UA
+    ///   Android cho asset) de qua cua HTTP 403 (bang chung log may that
+    ///   1.0.3: item tieng tach chet voi CoreMediaErrorDomain -12660 /
+    ///   HTTP 403 Forbidden trong khi ban gop itag 18 phat duoc).
+    /// - wantVideo=true hoac forceMuxed=true: uu tien BAN GOP (muxed).
+    ///   forceMuxed la duong lui cua PlayerManager khi item tieng tach chet.
+    func streamURL(videoId: String, wantVideo: Bool, forceMuxed: Bool = false,
+                   completion: @escaping (Result<(url: URL, isVideo: Bool, source: String, isAdaptive: Bool), NSError>) -> Void) {
+        log("STREAM bắt đầu: video=\(videoId) wantVideo=\(wantVideo) forceMuxed=\(forceMuxed)")
         let clients = playerClients()
 
         func failAll(_ summary: String) {
@@ -477,7 +488,7 @@ final class Innertube {
                         let direct = formatStreams.filter { ($0["url"] as? String) != nil }
                         if let best = direct.last, let urlString = best["url"] as? String, let url = URL(string: urlString) {
                             self.log("STREAM OK qua Invidious \(base) (có hình)")
-                            completion(.success((url, true, "Invidious")))
+                            completion(.success((url, true, "Invidious", false)))
                             return
                         }
                     }
@@ -493,7 +504,7 @@ final class Innertube {
                     })
                     if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
                         self.log("STREAM OK qua Invidious \(base) (chỉ tiếng, type=\(format["type"] as? String ?? "?"))")
-                        completion(.success((url, false, "Invidious")))
+                        completion(.success((url, false, "Invidious", true)))
                     } else {
                         self.log("STREAM invidious \(base): không có định dạng audio có link (adaptive=\(adaptive.count))")
                         attemptInvidious(index: index + 1, priorSummary: priorSummary)
@@ -530,7 +541,7 @@ final class Innertube {
                         let direct = formatStreams.filter { ($0["url"] as? String) != nil }
                         if let best = direct.last, let urlString = best["url"] as? String, let url = URL(string: urlString) {
                             self.log("STREAM OK qua Piped \(base) (có hình)")
-                            completion(.success((url, true, "Piped")))
+                            completion(.success((url, true, "Piped", false)))
                             return
                         }
                     }
@@ -545,7 +556,7 @@ final class Innertube {
                     let best = audioPool.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
                     if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
                         self.log("STREAM OK qua Piped \(base) (chỉ tiếng, codec=\(format["codec"] as? String ?? "?"))")
-                        completion(.success((url, false, "Piped")))
+                        completion(.success((url, false, "Piped", true)))
                     } else {
                         self.log("STREAM piped \(base): không có audio stream có link (audioStreams=\(audioStreams.count))")
                         attemptPiped(index: index + 1)
@@ -574,10 +585,10 @@ final class Innertube {
                 case .failure:
                     attemptClient(index: index + 1)
                 case .success(let json):
-                    let picked = self.pickStream(fromJSON: json, wantVideo: wantVideo, clientName: client.name)
+                    let picked = self.pickStream(fromJSON: json, wantVideo: wantVideo, forceMuxed: forceMuxed, clientName: client.name)
                     if let picked = picked {
                         self.log("STREAM OK qua \(client.name) (isVideo=\(picked.1), \(picked.2))")
-                        completion(.success((picked.0, picked.1, client.name)))
+                        completion(.success((picked.0, picked.1, client.name, picked.3)))
                     } else {
                         attemptClient(index: index + 1)
                     }
@@ -588,7 +599,15 @@ final class Innertube {
     }
 
     /// Doc playabilityStatus + streamingData, ghi log day du, tra link neu co.
-    private func pickStream(fromJSON json: [String: Any], wantVideo: Bool, clientName: String) -> (url: URL, isVideo: Bool, detail: String)? {
+    /// Ban 1.0.5: thu tu uu tien phu thuoc che do (ly do xem o streamURL):
+    /// - wantVideo=true hoac forceMuxed=true: BAN GOP truoc (itag 22 -> 18
+    ///   -> dau tien), khong co moi roi xuong tieng tach.
+    /// - Nhac thuan (wantVideo=false, forceMuxed=false): TIENG TACH truoc
+    ///   (ep AAC), khong co moi roi xuong ban gop. Tieng tach la file tieng
+    ///   thuan -> phat nen khong bi he thong dung nhu file co ranh hinh;
+    ///   rui ro 403 cua no da co danh tinh Android o phia AVPlayer + duong
+    ///   lui tu dong ve ban gop trong PlayerManager bao ke.
+    private func pickStream(fromJSON json: [String: Any], wantVideo: Bool, forceMuxed: Bool, clientName: String) -> (url: URL, isVideo: Bool, detail: String, isAdaptive: Bool)? {
         let playability = json["playabilityStatus"] as? [String: Any]
         let status = playability?["status"] as? String ?? "?"
         let reason = playability?["reason"] as? String ?? ""
@@ -603,32 +622,32 @@ final class Innertube {
         let formatsWithURL = formats.filter { ($0["url"] as? String) != nil }
         log("STREAM \(clientName): status=\(status) reason=\"\(reason)\" formats=\(formats.count)(url \(formatsWithURL.count)) audio=\(audios.count)(url \(audiosWithURL.count))")
 
-        // BAN 1.0.3 - BANG CHUNG MAY THAT QUA 3 PHIEN TEST: chi dinh dang GOP
-        // (muxed progressive, itag 18/22) la phat duoc that; dinh dang tach
-        // rieng (adaptive) - ca Opus lan AAC itag 140 - deu chet o buoc tai
-        // AVPlayerItem 100%. Vi vay: co ban gop co link la dung LUON ban gop
-        // lam nguon phat, bat ke wantVideo hay khong. Che do nhac (wantVideo
-        // = false) van phat file gop nhung giao dien giu o che do dia/tieng
-        // (isVideo tra ve = wantVideo && da chon ban gop).
-        let preferred = formatsWithURL.first(where: { ($0["itag"] as? Int) == 22 })
-            ?? formatsWithURL.first(where: { ($0["itag"] as? Int) == 18 })
-            ?? formatsWithURL.first
-        if let format = preferred, let urlString = format["url"] as? String, let url = URL(string: urlString) {
+        func muxedPick() -> (url: URL, isVideo: Bool, detail: String, isAdaptive: Bool)? {
+            let preferred = formatsWithURL.first(where: { ($0["itag"] as? Int) == 22 })
+                ?? formatsWithURL.first(where: { ($0["itag"] as? Int) == 18 })
+                ?? formatsWithURL.first
+            guard let format = preferred, let urlString = format["url"] as? String,
+                  let url = URL(string: urlString) else { return nil }
             let mime = format["mimeType"] as? String ?? "?"
             let itag = format["itag"] as? Int ?? -1
-            return (url, wantVideo, "loại=gộp itag=\(itag) mime=\(mime)")
+            return (url, wantVideo, "loại=gộp itag=\(itag) mime=\(mime)", false)
         }
-        // Khong co ban gop nao co link moi roi xuong dinh dang tieng tach
-        // rieng (du phong cuoi, kha nang cao la AVPlayer khong tai duoc).
-        // Van uu tien AAC (mp4a): AVPlayer cua iOS khong giai ma duoc Opus.
-        let aacAudios = audiosWithURL.filter { (($0["mimeType"] as? String) ?? "").contains("mp4a") }
-        let audioPool = aacAudios.isEmpty ? audiosWithURL : aacAudios
-        let best = audioPool.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
-        if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
+
+        func adaptivePick() -> (url: URL, isVideo: Bool, detail: String, isAdaptive: Bool)? {
+            // Uu tien AAC (mp4a): AVPlayer cua iOS khong giai ma duoc Opus.
+            let aacAudios = audiosWithURL.filter { (($0["mimeType"] as? String) ?? "").contains("mp4a") }
+            let audioPool = aacAudios.isEmpty ? audiosWithURL : aacAudios
+            let best = audioPool.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
+            guard let format = best, let urlString = format["url"] as? String,
+                  let url = URL(string: urlString) else { return nil }
             let mime = format["mimeType"] as? String ?? "?"
             let itag = format["itag"] as? Int ?? -1
-            return (url, false, "loại=tiếng-tách itag=\(itag) mime=\(mime)")
+            return (url, false, "loại=tiếng-tách itag=\(itag) mime=\(mime)", true)
         }
-        return nil
+
+        if wantVideo || forceMuxed {
+            return muxedPick() ?? adaptivePick()
+        }
+        return adaptivePick() ?? muxedPick()
     }
 }

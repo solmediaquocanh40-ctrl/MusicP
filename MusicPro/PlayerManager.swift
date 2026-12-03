@@ -37,10 +37,20 @@ final class PlayerManager: ObservableObject {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var sleepEndDate: Date?
     private var consecutiveFailures = 0
+    // Ban 1.0.5: trang thai cho duong lui tu dong tieng-tach -> ban gop.
+    // didFallbackToMuxed reset o moi lan tai bai moi (truy vet theo tung
+    // lan tai, khong theo bai), dam bao moi lan tai chi lui toi da 1 lan.
+    private var didFallbackToMuxed = false
+    private var currentPickIsAdaptive = false
+    private var videoProbeTimer: Timer?
     private var artworkTrackId: String = ""
     private var artworkImage: UIImage?
 
     init() {
+        AppLogger.shared.aliveStateProvider = { [weak self] in
+            guard let self = self else { return "player=n/a" }
+            return "đang phát=\(self.isPlaying) video=\(self.videoMode)"
+        }
         AppLogger.shared.startSession()
         setupAudioSession()
         setupRemoteCommands()
@@ -51,6 +61,7 @@ final class PlayerManager: ObservableObject {
     deinit {
         if let timeObserver = timeObserver { avPlayer.removeTimeObserver(timeObserver) }
         if let endObserver = endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        stopVideoProbe()
     }
 
     // MARK: - Setup
@@ -208,6 +219,10 @@ final class PlayerManager: ObservableObject {
     /// doan VIDEO (so ranh hinh + co hinh); che do nhac thi TAT han cac ranh
     /// hinh trong item (file gop van chua ranh hinh du chi nghe tieng) de
     /// player doi xu item nhu tieng thuan, luat phat nen ap dung sach.
+    /// Ban 1.0.5: them DUONG LUI TU DONG - che do nhac dang dung nguon
+    /// tieng tach (adaptive) ma item chet (403 kieu log 1.0.3) thi tai lai
+    /// chinh bai do voi forceMuxed=true, giu nguyen vi tri phat, toi da
+    /// 1 lan cho moi lan tai. Item gop ma chet nua thi moi bao loi nhu cu.
     private func observeItemStatus(_ item: AVPlayerItem) {
         itemStatusObservation?.invalidate()
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -221,6 +236,14 @@ final class PlayerManager: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     AppLogger.shared.log("PLAYER item lỗi tải: \(detail)")
+                    if !self.videoMode, self.currentPickIsAdaptive, !self.didFallbackToMuxed {
+                        self.didFallbackToMuxed = true
+                        AppLogger.shared.log("PLAYER item lỗi (tiếng-tách) → tự lùi về bản gộp")
+                        self.errorMessage = nil
+                        self.isLoading = true
+                        self.loadCurrent(keepTime: self.currentTime, forceMuxed: true)
+                        return
+                    }
                     self.isLoading = false
                     self.errorMessage = "Không tải được bài này: \(desc)"
                 }
@@ -244,6 +267,30 @@ final class PlayerManager: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - Đầu dò video (chẩn đoán 1.0.5)
+
+    /// Khi dang phat mot bai co hinh: moi 2 giay ghi 1 dong trang thai
+    /// player (thoi gian phat co troi khong, rate, status, co hinh that
+    /// cua item). Cung voi dong "khung video: readyForDisplay" o
+    /// VideoLayerView, bo so nay phan dinh duoc: player chay ma hinh dung
+    /// yen = stream tra ve la anh tinh; player khong san sang hien hinh
+    /// = loi phia app. Dung o moi lan tai bai moi / tat han trinh phat.
+    private func startVideoProbe() {
+        stopVideoProbe()
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            let size = self.avPlayer.currentItem?.presentationSize ?? .zero
+            AppLogger.shared.log("đầu dò video: t=\(Int(self.currentTime))s rate=\(self.avPlayer.rate) status=\(self.avPlayer.timeControlStatus.rawValue) cỡ hình=\(Int(size.width))x\(Int(size.height))")
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        videoProbeTimer = timer
+    }
+
+    private func stopVideoProbe() {
+        videoProbeTimer?.invalidate()
+        videoProbeTimer = nil
     }
 
     private func setupRemoteCommands() {
@@ -293,7 +340,7 @@ final class PlayerManager: ObservableObject {
         loadCurrent()
     }
 
-    private func loadCurrent(videoOverride: Bool? = nil, keepTime: Double = 0) {
+    private func loadCurrent(videoOverride: Bool? = nil, keepTime: Double = 0, forceMuxed: Bool = false) {
         guard queueIndex >= 0 && queueIndex < queue.count else { return }
         let track = queue[queueIndex]
         currentTrack = track
@@ -302,10 +349,14 @@ final class PlayerManager: ObservableObject {
         isLoading = true
         currentTime = keepTime
         duration = Double(track.duration)
+        // Moi lan tai: dung dau do video cua lan truoc; tai thuong (khong
+        // phai duong lui gop) thi reset co tu lui tieng-tach -> gop.
+        stopVideoProbe()
+        if !forceMuxed { didFallbackToMuxed = false }
         AppLogger.shared.log("PLAYER chọn bài: \"\(track.title)\" - \(track.artist) [\(track.id)]")
 
         let wantVideo = videoOverride ?? !(settings?.videoDefaultOff ?? true)
-        Innertube.shared.streamURL(videoId: track.id, wantVideo: wantVideo) { [weak self] result in
+        Innertube.shared.streamURL(videoId: track.id, wantVideo: wantVideo, forceMuxed: forceMuxed) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 // Bai da doi trong luc cho link thi bo ket qua nay
@@ -325,15 +376,27 @@ final class PlayerManager: ObservableObject {
                 case .success(let picked):
                     self.consecutiveFailures = 0
                     self.videoMode = picked.isVideo
+                    self.currentPickIsAdaptive = picked.isAdaptive
                     AppLogger.shared.log("PLAYER bắt đầu phát qua \(picked.source), isVideo=\(picked.isVideo)")
+                    // Ban 1.0.5: link Innertube phai di kem danh tinh cua
+                    // dung client Android da xin no - AVPlayer dung UA
+                    // Safari thi googlevideo tra HTTP 403 cho link tieng
+                    // tach (bang chung log may that 1.0.3). Duong Piped /
+                    // Invidious khong phai link Innertube, giu UA Safari cu.
+                    let assetUA = (picked.source == "Piped" || picked.source == "Invidious")
+                        ? "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15"
+                        : "com.google.android.youtube/20.10.38 (Linux; U; Android 14)"
                     let asset = AVURLAsset(url: picked.url, options: [
                         "AVURLAssetHTTPHeaderFieldsKey": [
-                            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_3 like Mac OS X) AppleWebKit/605.1.15"
+                            "User-Agent": assetUA
                         ]
                     ])
                     let item = AVPlayerItem(asset: asset)
                     self.avPlayer.replaceCurrentItem(with: item)
                     self.observeItemStatus(item)
+                    if picked.isVideo {
+                        self.startVideoProbe()
+                    }
                     if keepTime > 0 {
                         self.avPlayer.seek(to: CMTime(seconds: keepTime, preferredTimescale: 600))
                     }
@@ -455,6 +518,7 @@ final class PlayerManager: ObservableObject {
 
     /// Tat han trinh phat (nut X o mini player): dung nhac + xoa bai dang chon.
     func stopAndClear() {
+        stopVideoProbe()
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         avPlayer.pause()

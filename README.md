@@ -1,8 +1,41 @@
-# Music Pro by AD — iOS (bản 1.0.4)
+# Music Pro by AD — iOS (bản 1.0.5)
 
 App nghe nhạc YouTube cho iPhone, dựng lại theo Music Pro bản Android đã ngừng hoạt động.
 Cài bằng **TrollStore** (build không ký qua GitHub Actions), máy đích: iPhone 12 Pro / iOS 16.3.1.
 Cài xong mở lên nghe luôn — không đăng nhập, không API key, không kích hoạt. Chỉ cần có mạng.
+
+## Có gì mới ở 1.0.5 (theo bằng chứng log test máy thật của bản 1.0.3/1.0.4)
+
+Log 1.0.4 đã kết luận dứt điểm mấy chuyện: nhịp nền cho thấy **app còn sống,
+phiên âm thanh vẫn đúng loại Playback, mà player bị hệ thống dừng sau ~1 giây
+ở nền** — và log 1.0.3 chôn ở cuối file còn cho thấy item tiếng tách chết vì
+**HTTP 403 Forbidden** (CoreMediaErrorDomain -12660), không phải chuyện định
+dạng. Bản 1.0.5 xử lý theo đúng chuỗi bằng chứng đó:
+
+- **Chế độ nhạc quay lại dùng tiếng tách (file tiếng thuần), có bảo hiểm 2 lớp:**
+  mọi lần test trước đây bài đang phát luôn là file gộp (có rãnh hình) nên ra
+  nền là bị hệ thống dừng theo luật file-có-hình. Nay chế độ nhạc ưu tiên
+  **tiếng tách AAC** — file tiếng thuần, phát nền áp dụng luật của nhạc.
+  Lớp bảo hiểm 1: AVPlayer xin file kèm **danh tính của đúng client Android
+  đã xin link** (User-Agent Android gắn vào asset) để qua cửa 403.
+  Lớp bảo hiểm 2: nếu item tiếng tách vẫn chết, bộ phát **tự lùi về bản gộp**
+  cho chính bài đó (giữ nguyên vị trí phát, tối đa 1 lần mỗi lần tải, log:
+  `PLAYER item lỗi (tiếng-tách) → tự lùi về bản gộp`) — không bao giờ mất
+  tiếng ở foreground như các vòng trước.
+- **App tự kiểm tra bản cài lúc mở:** ngay sau dòng mở phiên, log ghi
+  `KIỂM TRA BẢN CÀI: UIBackgroundModes=...` đọc từ chính bản đang chạy —
+  bản build mà thiếu khai báo phát nền là lộ ra ngay trong log, khỏi đoán.
+- **Đầu dò video:** khi phát bài có hình, mỗi 2 giây ghi 1 dòng
+  `đầu dò video:` (thời gian phát, rate, status, cỡ hình) và khung video
+  ghi thêm `khung video: readyForDisplay=...` mỗi lần thay đổi — phân định
+  rạch ròi "player chạy mà hình đứng" (stream là ảnh tĩnh) với "player
+  không sẵn sàng hiện hình" (lỗi phía app).
+- **Hộp đen tiến trình:** log 1.0.4 còn cho thấy app **tự chết ở nền** ít
+  nhất 2 lần (phiên mới mở ngay sau khi ra nền vài giây, không phải anh tự
+  tắt mở). Nay app ghi đè file dấu vết `MusicPro-alive.txt` mỗi 5 giây
+  (giờ + trạng thái app + trạng thái phát); lần mở app sau sẽ ghi vào log
+  dòng `HỘP ĐEN: phiên trước còn sống tới ...` để biết phiên trước chết
+  ở nhịp nào.
 
 ## Có gì mới ở 1.0.4 (theo bằng chứng log test máy thật của bản 1.0.3)
 
@@ -98,7 +131,7 @@ Bản 1.0.1 phát được (đường ANDROID 17/17 OK) nhưng còn 4 lỗi trê
 
 1. Up toàn bộ cây source này lên 1 repo GitHub (giữ nguyên cấu trúc thư mục).
 2. Đẩy kèm file workflow vào `.github/workflows/build.yml` (trong gói đã có sẵn;
-   khi nhận file rời `build-1.0.4.yml` thì chép nội dung vào đúng đường đó).
+   khi nhận file rời `build-1.0.5.yml` thì chép nội dung vào đúng đường đó).
    Mỗi lần sửa workflow phải **commit mới** — nút Re-run chỉ chạy lại workflow của commit cũ.
 3. Vào tab Actions, chờ job "Build MusicPro (TrollStore IPA)" xanh, tải artifact
    `MusicPro-TrollStore-ipa` về, giải nén được `MusicPro-TrollStore.ipa`.

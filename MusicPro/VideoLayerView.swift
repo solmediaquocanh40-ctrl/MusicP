@@ -27,6 +27,7 @@ struct VideoPlayerControllerView: UIViewControllerRepresentable {
         if #available(iOS 14.2, *) {
             controller.canStartPictureInPictureAutomaticallyFromInline = true
         }
+        context.coordinator.watchReadyForDisplay(of: controller)
         return controller
     }
 
@@ -37,9 +38,32 @@ struct VideoPlayerControllerView: UIViewControllerRepresentable {
         uiViewController.delegate = context.coordinator
     }
 
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.stopWatching()
+    }
+
     /// Delegate cua AVPlayerViewController: chi ghi log cac moc PiP
     /// (bat dau / da bat / loi / khoi phuc giao dien) vao AppLogger.
+    /// Ban 1.0.5: them KVO readyForDisplay cua khung video (dau do phia
+    /// giao dien, cap voi "dau do video" trong PlayerManager).
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        private var readyObservation: NSKeyValueObservation?
+
+        /// Theo doi readyForDisplay cua AVPlayerViewController: khung da
+        /// san sang hien hinh that hay chua, ghi log moi lan thay doi
+        /// (kem gia tri ngay luc gan de luon co it nhat 1 dong).
+        func watchReadyForDisplay(of controller: AVPlayerViewController) {
+            readyObservation?.invalidate()
+            readyObservation = controller.observe(\.isReadyForDisplay, options: [.initial, .new]) { vc, _ in
+                AppLogger.shared.log("khung video: readyForDisplay=\(vc.isReadyForDisplay)")
+            }
+        }
+
+        func stopWatching() {
+            readyObservation?.invalidate()
+            readyObservation = nil
+        }
+
         func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
             AppLogger.shared.log("PiP (AVPlayerViewController): sắp bắt đầu thu nhỏ")
         }

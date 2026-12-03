@@ -14,6 +14,19 @@ final class AppLogger {
     private let queue = DispatchQueue(label: "musicpro.applog")
     private var started = false
 
+    /// Hop den tien trinh (ban 1.0.5): file dau vet con song, bi ghi de
+    /// moi 5 giay. Phien truoc ma bi giet luc o nen thi lan mo app sau se
+    /// doc lai dong cuoi cua file nay vao log chinh (xem runBlackBoxLaunchCheck).
+    let aliveFileURL: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("MusicPro-alive.txt")
+
+    /// PlayerManager gan closure nay de dong dau vet ghi kem trang thai
+    /// phat (dang phat hay khong, che do video hay nhac).
+    var aliveStateProvider: (() -> String)?
+
+    private var aliveTimer: Timer?
+    private var blackBoxChecked = false
+
     private init() {}
 
     func startSession() {
@@ -29,7 +42,56 @@ final class AppLogger {
             }
             let os = UIDevice.current.systemVersion
             self.appendLine("=== MusicPro \(version) (\(build)) | iOS \(os) | máy \(machine) | \(self.timestamp()) ===")
+            // Ban 1.0.5: app tu doc khai bao phat nen trong CHINH ban cai
+            // dang chay va ghi vao log - ban build thieu UIBackgroundModes
+            // thi dong nay lo ra ngay, khoi phai doan.
+            let modes = Bundle.main.infoDictionary?["UIBackgroundModes"] as? [String]
+            let modesText = modes?.joined(separator: ",") ?? "KHÔNG CÓ"
+            self.appendLine("KIỂM TRA BẢN CÀI: UIBackgroundModes=\(modesText) | bundle=\(Bundle.main.bundlePath)")
+            self.runBlackBoxLaunchCheck()
         }
+    }
+
+    // MARK: - Hộp đen tiến trình (1.0.5)
+
+    /// Chay 1 lan moi tien trinh, ngay khi mo app: neu file dau vet cua
+    /// phien truoc con ton tai thi ghi dong cuoi cua no vao log chinh
+    /// (phien truoc con song toi luc nao, o trang thai gi), roi bat timer
+    /// ghi dau vet moi 5 giay cho phien nay.
+    private func runBlackBoxLaunchCheck() {
+        guard !blackBoxChecked else { return }
+        blackBoxChecked = true
+        if let previous = try? String(contentsOf: aliveFileURL, encoding: .utf8) {
+            let trimmed = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                appendLine("HỘP ĐEN: phiên trước còn sống tới \(trimmed)")
+            }
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.aliveTimer == nil else { return }
+            let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+                self?.writeAliveBreadcrumb()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.aliveTimer = timer
+            self.writeAliveBreadcrumb()
+        }
+    }
+
+    /// Ghi de file dau vet: thoi gian + trang thai app (foreground /
+    /// background) + trang thai phat do PlayerManager cung cap. Ghi kieu
+    /// atomic, chuoi ngan - an toan ke ca khi tien trinh sap bi giet.
+    private func writeAliveBreadcrumb() {
+        let state: String
+        switch UIApplication.shared.applicationState {
+        case .active: state = "foreground"
+        case .background: state = "background"
+        case .inactive: state = "inactive"
+        @unknown default: state = "?"
+        }
+        let extra = aliveStateProvider?() ?? ""
+        let line = "\(timestamp()) | app=\(state)" + (extra.isEmpty ? "" : " | \(extra)")
+        try? line.write(to: aliveFileURL, atomically: true, encoding: .utf8)
     }
 
     func log(_ message: String) {
