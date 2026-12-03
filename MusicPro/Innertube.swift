@@ -603,26 +603,31 @@ final class Innertube {
         let formatsWithURL = formats.filter { ($0["url"] as? String) != nil }
         log("STREAM \(clientName): status=\(status) reason=\"\(reason)\" formats=\(formats.count)(url \(formatsWithURL.count)) audio=\(audios.count)(url \(audiosWithURL.count))")
 
-        if wantVideo {
-            let preferred = formatsWithURL.first(where: { ($0["itag"] as? Int) == 22 })
-                ?? formatsWithURL.first(where: { ($0["itag"] as? Int) == 18 })
-                ?? formatsWithURL.first
-            if let format = preferred, let urlString = format["url"] as? String, let url = URL(string: urlString) {
-                let mime = format["mimeType"] as? String ?? "?"
-                let itag = format["itag"] as? Int ?? -1
-                return (url, true, "video mime=\(mime) itag=\(itag)")
-            }
+        // BAN 1.0.3 - BANG CHUNG MAY THAT QUA 3 PHIEN TEST: chi dinh dang GOP
+        // (muxed progressive, itag 18/22) la phat duoc that; dinh dang tach
+        // rieng (adaptive) - ca Opus lan AAC itag 140 - deu chet o buoc tai
+        // AVPlayerItem 100%. Vi vay: co ban gop co link la dung LUON ban gop
+        // lam nguon phat, bat ke wantVideo hay khong. Che do nhac (wantVideo
+        // = false) van phat file gop nhung giao dien giu o che do dia/tieng
+        // (isVideo tra ve = wantVideo && da chon ban gop).
+        let preferred = formatsWithURL.first(where: { ($0["itag"] as? Int) == 22 })
+            ?? formatsWithURL.first(where: { ($0["itag"] as? Int) == 18 })
+            ?? formatsWithURL.first
+        if let format = preferred, let urlString = format["url"] as? String, let url = URL(string: urlString) {
+            let mime = format["mimeType"] as? String ?? "?"
+            let itag = format["itag"] as? Int ?? -1
+            return (url, wantVideo, "loại=gộp itag=\(itag) mime=\(mime)")
         }
-        // EP TIENG AAC (mp4a): AVPlayer cua iOS KHONG giai ma duoc Opus/WebM.
-        // Ban 1.0.1 chon thang bitrate cao nhat nen trung Opus (~160k) thay vi
-        // AAC (~128k) -> nhan link xong phat im lang (loi 1 tren may that).
+        // Khong co ban gop nao co link moi roi xuong dinh dang tieng tach
+        // rieng (du phong cuoi, kha nang cao la AVPlayer khong tai duoc).
+        // Van uu tien AAC (mp4a): AVPlayer cua iOS khong giai ma duoc Opus.
         let aacAudios = audiosWithURL.filter { (($0["mimeType"] as? String) ?? "").contains("mp4a") }
         let audioPool = aacAudios.isEmpty ? audiosWithURL : aacAudios
         let best = audioPool.max(by: { (($0["bitrate"] as? Int) ?? 0) < (($1["bitrate"] as? Int) ?? 0) })
         if let format = best, let urlString = format["url"] as? String, let url = URL(string: urlString) {
             let mime = format["mimeType"] as? String ?? "?"
             let itag = format["itag"] as? Int ?? -1
-            return (url, false, "audio mime=\(mime) itag=\(itag)")
+            return (url, false, "loại=tiếng-tách itag=\(itag) mime=\(mime)")
         }
         return nil
     }

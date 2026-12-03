@@ -1,8 +1,35 @@
-# Music Pro by AD — iOS (bản 1.0.2)
+# Music Pro by AD — iOS (bản 1.0.3)
 
 App nghe nhạc YouTube cho iPhone, dựng lại theo Music Pro bản Android đã ngừng hoạt động.
 Cài bằng **TrollStore** (build không ký qua GitHub Actions), máy đích: iPhone 12 Pro / iOS 16.3.1.
 Cài xong mở lên nghe luôn — không đăng nhập, không API key, không kích hoạt. Chỉ cần có mạng.
+
+## Có gì mới ở 1.0.3 (theo bằng chứng log test máy thật của bản 1.0.2)
+
+Bản 1.0.2 đã chọn đúng tiếng AAC (itag 140) nhưng trên máy thật **cả Opus lẫn AAC
+dạng tách riêng (adaptive) đều chết ở bước tải AVPlayerItem — 5/5 lần**. Qua 3 phiên
+test, định dạng duy nhất từng phát thật được là **bản gộp (muxed progressive,
+itag 18/22)**. Bản 1.0.3 đổi theo bằng chứng đó:
+
+- **Chế độ nhạc dùng luôn bản gộp:** có bản gộp (itag 22 → 18) có link là dùng làm
+  nguồn phát bất kể chế độ; chế độ chỉ nghe tiếng vẫn phát file gộp nhưng giao diện
+  giữ ở chế độ đĩa/tiếng. Chỉ khi không có bản gộp mới rơi xuống tiếng tách riêng
+  (ưu tiên AAC) làm dự phòng cuối. Dòng log `STREAM OK` ghi rõ `loại=gộp` hay
+  `loại=tiếng-tách` kèm itag.
+- **Lớp video đổi sang backing layer:** `VideoLayerView` nay dùng view mà chính
+  layer của nó là `AVPlayerLayer` (`layerClass`), PlayerView đăng ký layer thật
+  vào bộ phát (`registerVideoLayer`) và PiP tạo từ đúng layer đang hiện. Khi item
+  video sẵn sàng, log ghi 1 dòng chẩn đoán `VIDEO sẵn sàng:` (số rãnh hình, cỡ
+  hình, frame của layer, có superlayer hay không).
+- **Phát nền: tháo lớp video khi ra nền:** đã bật phát nền mà item có hình thì khi
+  app vào nền, bộ phát **tháo player khỏi lớp video** để phát tiếng tiếp (bản 1.0.2
+  bị hệ thống dừng sau vài giây ở nền), vào lại app thì gắn lại. PiP đang chạy thì
+  không tháo. Mọi bước đều có log.
+- **Log lỗi item in đủ mã:** dòng `PLAYER item lỗi tải` nay kèm domain + code +
+  lỗi underlying (bản 1.0.2 chỉ in "unknown error" nên không kết luận được).
+- **Sửa tìm kiếm gọi đôi:** một thao tác có thể kích hoạt 2 điểm gọi tìm kiếm liên
+  tiếp (log 1.0.2 thấy `SEARCH` cùng một từ khoá 2 lần cách nhau 1 giây) — nay có
+  guard: cùng từ khoá trong vòng 1,5 giây thì bỏ qua lần gọi trùng.
 
 ## Có gì mới ở 1.0.2 (vá 4 lỗi từ test máy thật của bản 1.0.1)
 
@@ -47,7 +74,7 @@ Bản 1.0.1 phát được (đường ANDROID 17/17 OK) nhưng còn 4 lỗi trê
 
 1. Up toàn bộ cây source này lên 1 repo GitHub (giữ nguyên cấu trúc thư mục).
 2. Đẩy kèm file workflow vào `.github/workflows/build.yml` (trong gói đã có sẵn;
-   khi nhận file rời `build-1.0.2.yml` thì chép nội dung vào đúng đường đó).
+   khi nhận file rời `build-1.0.3.yml` thì chép nội dung vào đúng đường đó).
    Mỗi lần sửa workflow phải **commit mới** — nút Re-run chỉ chạy lại workflow của commit cũ.
 3. Vào tab Actions, chờ job "Build MusicPro (TrollStore IPA)" xanh, tải artifact
    `MusicPro-TrollStore-ipa` về, giải nén được `MusicPro-TrollStore.ipa`.

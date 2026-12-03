@@ -18,6 +18,13 @@ struct SearchView: View {
     @State private var isEditing = false
     @State private var suggestionWork: DispatchWorkItem?
 
+    // Chong tim kiem GOI DOI: doSearch co 4 diem goi (onCommit cua o nhap,
+    // nut "Tim", cham goi y, cham chu de) - mot thao tac co the kich hoat
+    // hai diem lien tiep (log 1.0.2 thay SEARCH cung mot tu khoa 2 lan cach
+    // nhau 1 giay). Guard: cung tu khoa trong vong 1.5 giay thi bo qua.
+    @State private var lastSearchKeyword: String = ""
+    @State private var lastSearchDate: Date = .distantPast
+
     @State private var importLink: String = ""
     @State private var isImporting = false
     @State private var importMessage: String?
@@ -233,6 +240,11 @@ struct SearchView: View {
     private func doSearch() {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return }
+        if keyword == lastSearchKeyword, Date().timeIntervalSince(lastSearchDate) < 1.5 {
+            return // lan goi trung trong 1.5 giay: bo qua, tranh SEARCH doi
+        }
+        lastSearchKeyword = keyword
+        lastSearchDate = Date()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         isEditing = false
         suggestions = []

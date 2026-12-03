@@ -50,7 +50,8 @@ struct PlayerView: View {
                     Spacer(minLength: 10)
                     if player.videoMode {
                         ZStack(alignment: .topTrailing) {
-                            VideoLayerView(layer: player.videoLayer)
+                            VideoLayerView(player: player.avPlayer,
+                                           onLayerReady: { layer in player.registerVideoLayer(layer) })
                                 .frame(height: 216)
                                 .background(Color.black)
                                 .cornerRadius(14)

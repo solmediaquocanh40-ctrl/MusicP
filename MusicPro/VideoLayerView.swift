@@ -2,41 +2,48 @@ import SwiftUI
 import AVFoundation
 import UIKit
 
-/// Lop hien thi video dung AVPlayerLayer (thay VideoPlayer cua SwiftUI).
-/// VideoPlayer tu dung player khi app ra nen va khong cho gan PiP;
-/// AVPlayerLayer cua PlayerManager thi phat nen giu nguyen va
-/// AVPictureInPictureController gan thang vao duoc.
+/// Lop hien thi video dung AVPlayerLayer lam BACKING LAYER cua view
+/// (override layerClass) - kieu gan chac nhat, thay ban 1.0.2 gan layer
+/// lam sublayer thu cong (tren may that item phat that nhung khong len
+/// hinh). AVPlayerLayer con cho phep gan thang
+/// AVPictureInPictureController va thao player khi app ra nen de phat
+/// tieng tiep (VideoPlayer cua SwiftUI tu dung player khi ra nen).
 struct VideoLayerView: UIViewRepresentable {
-    let layer: AVPlayerLayer
+    let player: AVPlayer
+    /// Bao lai layer that cho PlayerManager (giu lai de gan PiP + thao/gan
+    /// khi ra/vao nen). Goi moi lan make/update nhung phia nhan tu loc
+    /// trung theo identity cua layer.
+    let onLayerReady: (AVPlayerLayer) -> Void
 
-    func makeUIView(context: Context) -> PlayerLayerContainerView {
-        let view = PlayerLayerContainerView()
+    func makeUIView(context: Context) -> PlayerLayerBackingView {
+        let view = PlayerLayerBackingView()
         view.backgroundColor = UIColor.black
-        view.playerLayer = layer
+        if let layer = view.playerLayer {
+            layer.player = player
+            layer.videoGravity = .resizeAspect
+            onLayerReady(layer)
+        }
         return view
     }
 
-    func updateUIView(_ uiView: PlayerLayerContainerView, context: Context) {
-        if uiView.playerLayer !== layer {
-            uiView.playerLayer = layer
+    func updateUIView(_ uiView: PlayerLayerBackingView, context: Context) {
+        if let layer = uiView.playerLayer {
+            if layer.player !== player {
+                layer.player = player
+            }
+            layer.videoGravity = .resizeAspect
+            onLayerReady(layer)
         }
     }
 }
 
-/// View chua AVPlayerLayer lam sublayer, tu resize theo khung khi layout.
-final class PlayerLayerContainerView: UIView {
-    var playerLayer: AVPlayerLayer? {
-        didSet {
-            oldValue?.removeFromSuperlayer()
-            if let playerLayer = playerLayer {
-                layer.addSublayer(playerLayer)
-                playerLayer.frame = bounds
-            }
-        }
+/// View ma chinh layer cua no LA AVPlayerLayer (backing layer).
+final class PlayerLayerBackingView: UIView {
+    override class var layerClass: AnyClass {
+        AVPlayerLayer.self
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        playerLayer?.frame = bounds
+    var playerLayer: AVPlayerLayer? {
+        layer as? AVPlayerLayer
     }
 }
